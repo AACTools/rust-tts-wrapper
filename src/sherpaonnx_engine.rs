@@ -497,6 +497,7 @@ fn load_models() -> HashMap<String, SherpaModelInfo> {
                     filesize_mb: m.filesize_mb,
                     license: m.license.clone(),
                     license_url: m.license_url.clone(),
+                    voice_names: m.voice_names.clone().unwrap_or_default(),
                 },
             )
         })
@@ -2157,37 +2158,119 @@ fn supertonic_voices(info: &SherpaModelInfo) -> Vec<Voice> {
     voices
 }
 
+/// The BCP-47 tag for a registry language row (#160).
+///
+/// `lang_code` plus the region when the registry records an ISO 3166-1
+/// alpha-2 `country` (`en` + `US` → `en-US`); a `lang_code` that already
+/// carries a region or script (`en-GB`, `yue-HK`) is kept as-is. Rows the
+/// registry could not resolve — `lang_code` empty or `"unknown"` — yield
+/// an empty tag rather than a display name or a compound such as
+/// `unknown-Azerbaijan` (the unresolved MMS rows carry a country *name*
+/// there), and a `country` that is not an upper-case two-letter code is
+/// ignored (the registry once recorded `"en"` as a region for a
+/// bilingual `fa_en` voice).
+pub(crate) fn sherpa_bcp47(lang_code: &str, country: &str) -> String {
+    let lc = lang_code.trim();
+    if lc.is_empty() || lc.eq_ignore_ascii_case("unknown") {
+        return String::new();
+    }
+    if lc.contains('-') {
+        return lc.to_string();
+    }
+    let region = country.trim();
+    if region.len() == 2 && region.bytes().all(|b| b.is_ascii_uppercase()) {
+        return format!("{lc}-{region}");
+    }
+    lc.to_string()
+}
+
+/// Kokoro's speaker-name convention: `af_bella` is an American-female
+/// voice, `bm_lewis` a British-male one (`a`/`b` accent, `f`/`m`
+/// gender, `_name` optional — v0.19's default voice is just `af`).
+/// Returns `(gender, ISO region)` when `name` follows it; the other
+/// Kokoro accents (`ef_`, `jf_`, `zf_`, …) and every non-Kokoro naming
+/// scheme yield `None`.
+fn kokoro_speaker_traits(name: &str) -> Option<(Gender, &'static str)> {
+    let b = name.as_bytes();
+    if b.len() < 2 || (b.len() > 2 && b[2] != b'_') {
+        return None;
+    }
+    let region = match b[0] {
+        b'a' => "US",
+        b'b' => "GB",
+        _ => return None,
+    };
+    let gender = match b[1] {
+        b'f' => Gender::Female,
+        b'm' => Gender::Male,
+        _ => return None,
+    };
+    Some((gender, region))
+}
+
+/// `locale_display_name` with a fallback for an unresolvable tag.
+fn display_name_for(bcp47: &str, fallback: &str) -> String {
+    if bcp47.is_empty() {
+        fallback.to_string()
+    } else {
+        crate::types::locale_display_name(bcp47)
+    }
+}
+
 /// Voices for ANY registry entry (not just a loaded engine's) — shared
 /// by `get_voices` and the ctx-free installed-voice catalogue (#102):
-/// one voice per speaker, supertonic speaker × language.
+/// one voice per speaker (supertonic: speaker × language).
+///
+/// The numeric speaker id stays the selection key (`speak` parses it).
+/// The registry's `voice_names` supply display names where curated
+/// (Kokoro en-v0_19, Supertonic); otherwise `"Speaker N"`. The language
+/// tag is derived from `lang_code` + `country` — never from the
+/// human-readable `language_name`, which is not a BCP-47 tag (#160:
+/// every Kokoro row reported `English` as `bcp47`).
 pub(crate) fn voices_for_info(info: &SherpaModelInfo) -> Vec<Voice> {
     if info.model_type == "supertonic" {
         return supertonic_voices(info);
     }
-    let lang = info
-        .language
-        .first()
-        .map_or(String::new(), |l| l.language_name.clone());
-    let lang_code = info
-        .language
-        .first()
-        .map_or(String::new(), |l| l.lang_code.clone());
-    let iso639 = iso639_3(&lang_code);
-    let mut voices = Vec::new();
-    for i in 0..info.num_speakers {
-        voices.push(Voice {
-            id: format!("{i}"),
-            name: format!("Speaker {i}"),
-            gender: Gender::Unknown,
-            provider: "sherpaonnx".to_string(),
-            language_codes: vec![LanguageCode {
-                bcp47: lang.clone(),
-                iso639_3: iso639.clone(),
-                display: crate::types::locale_display_name(&lang),
-            }],
-        });
-    }
-    voices
+    let first = info.language.first();
+    let pack_tag = first.map_or(String::new(), |l| sherpa_bcp47(&l.lang_code, &l.country));
+    let pack_display = display_name_for(&pack_tag, first.map_or("", |l| l.language_name.as_str()));
+    let iso639 = iso639_3(&pack_tag);
+    let english_pack = pack_tag == "en" || pack_tag.starts_with("en-");
+    let kokoro = info.model_type == "kokoro";
+    (0..info.num_speakers)
+        .map(|i| {
+            let id = i.to_string();
+            let named = info.voice_names.get(&id).map(String::as_str);
+            // Kokoro's name prefix encodes accent + gender per speaker
+            // (`af_*`/`am_*` American, `bf_*`/`bm_*` British) — a finer
+            // regional tag than the pack's own, for English packs only.
+            let traits = if kokoro {
+                named.and_then(kokoro_speaker_traits)
+            } else {
+                None
+            };
+            let bcp47 = match traits {
+                Some((_, region)) if english_pack => format!("en-{region}"),
+                _ => pack_tag.clone(),
+            };
+            let display = if bcp47 == pack_tag {
+                pack_display.clone()
+            } else {
+                display_name_for(&bcp47, "")
+            };
+            Voice {
+                id,
+                name: named.map_or_else(|| format!("Speaker {i}"), str::to_string),
+                gender: traits.map_or(Gender::Unknown, |(g, _)| g),
+                provider: "sherpaonnx".to_string(),
+                language_codes: vec![LanguageCode {
+                    bcp47,
+                    iso639_3: iso639.clone(),
+                    display,
+                }],
+            }
+        })
+        .collect()
 }
 
 /// Matcha config: acoustic-model.onnx + vocoder.onnx + tokens.txt.
@@ -3196,6 +3279,7 @@ mod tests {
             filesize_mb: 0.0,
             license: String::new(),
             license_url: String::new(),
+            voice_names: std::collections::BTreeMap::default(),
         };
         let voices = supertonic_voices(&info);
         assert_eq!(voices.len(), 6);
@@ -3541,6 +3625,241 @@ mod tests {
         assert!(voices.is_empty());
     }
 
+    // ===== #160: Kokoro speaker names, BCP-47 tags, genders =====
+
+    /// The sherpa-onnx docs' speaker table for kokoro-en-v0_19 (IDs 0–10).
+    const KOKORO_EN_V0_19: [(&str, Gender, &str); 11] = [
+        ("af", Gender::Female, "US"),
+        ("af_bella", Gender::Female, "US"),
+        ("af_nicole", Gender::Female, "US"),
+        ("af_sarah", Gender::Female, "US"),
+        ("af_sky", Gender::Female, "US"),
+        ("am_adam", Gender::Male, "US"),
+        ("am_michael", Gender::Male, "US"),
+        ("bf_emma", Gender::Female, "GB"),
+        ("bf_isabella", Gender::Female, "GB"),
+        ("bm_george", Gender::Male, "GB"),
+        ("bm_lewis", Gender::Male, "GB"),
+    ];
+
+    #[test]
+    fn test_kokoro_speaker_traits_follow_the_name_convention() {
+        assert_eq!(kokoro_speaker_traits("af"), Some((Gender::Female, "US")));
+        assert_eq!(
+            kokoro_speaker_traits("af_bella"),
+            Some((Gender::Female, "US"))
+        );
+        assert_eq!(kokoro_speaker_traits("am_adam"), Some((Gender::Male, "US")));
+        assert_eq!(
+            kokoro_speaker_traits("bf_emma"),
+            Some((Gender::Female, "GB"))
+        );
+        assert_eq!(
+            kokoro_speaker_traits("bm_lewis"),
+            Some((Gender::Male, "GB"))
+        );
+        // other Kokoro accents and foreign naming schemes → no traits
+        assert_eq!(kokoro_speaker_traits("ef_dora"), None);
+        assert_eq!(kokoro_speaker_traits("jf_alpha"), None);
+        assert_eq!(kokoro_speaker_traits("zf_xiaoxiao"), None);
+        assert_eq!(kokoro_speaker_traits("M1"), None);
+        assert_eq!(kokoro_speaker_traits("F5"), None);
+        // the prefix must end at `_` or at the name's end
+        assert_eq!(kokoro_speaker_traits("afheart"), None);
+        assert_eq!(kokoro_speaker_traits("a"), None);
+        assert_eq!(kokoro_speaker_traits(""), None);
+    }
+
+    /// A registry-shaped Kokoro en pack with the documented voice table.
+    fn kokoro_en_info(id: &str, named: bool) -> SherpaModelInfo {
+        SherpaModelInfo {
+            id: id.to_string(),
+            model_type: "kokoro".to_string(),
+            engines: "sherpa-onnx".to_string(),
+            name: "v0_19".to_string(),
+            language: vec![SherpaLanguage {
+                lang_code: "en".to_string(),
+                language_name: "English".to_string(),
+                country: "US".to_string(),
+            }],
+            sample_rate: 24_000,
+            num_speakers: 11,
+            quality: String::new(),
+            url: String::new(),
+            compression: true,
+            filesize_mb: 0.0,
+            license: "Apache-2.0".to_string(),
+            license_url: String::new(),
+            voice_names: if named {
+                KOKORO_EN_V0_19
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, _, _))| (i.to_string(), (*n).to_string()))
+                    .collect()
+            } else {
+                std::collections::BTreeMap::default()
+            },
+        }
+    }
+
+    #[test]
+    fn test_voices_for_info_kokoro_named_regional_and_gendered() {
+        let voices = voices_for_info(&kokoro_en_info("kokoro-en-v0_19", true));
+        assert_eq!(voices.len(), 11);
+        for (i, (name, gender, region)) in KOKORO_EN_V0_19.iter().enumerate() {
+            let v = &voices[i];
+            // the numeric id stays the selection key (speak parses it)
+            assert_eq!(v.id, i.to_string());
+            assert_eq!(v.name, *name);
+            assert_eq!(v.gender, *gender);
+            assert_eq!(v.provider, "sherpaonnx");
+            let lc = &v.language_codes[0];
+            // per-speaker regional tag: American voices en-US, British en-GB
+            assert_eq!(lc.bcp47, format!("en-{region}"), "speaker {i}");
+            assert_eq!(lc.iso639_3, "eng");
+            // the display name is derived from the tag through the one
+            // canonical helper (ICU: "American English" / "British English"),
+            // not from the registry's bare "English" language_name
+            assert_eq!(
+                lc.display,
+                crate::types::locale_display_name(&lc.bcp47),
+                "speaker {i}"
+            );
+            assert_ne!(
+                lc.display, "English",
+                "speaker {i}: display must reflect the region"
+            );
+        }
+    }
+
+    #[test]
+    fn test_voices_for_info_kokoro_unnamed_falls_back_to_speaker_n_with_valid_tags() {
+        // Before the registry carried names for the int8 build: still a
+        // valid BCP-47 tag per row — never the display name — and the
+        // generic label.
+        let voices = voices_for_info(&kokoro_en_info("kokoro-en-int8-v0_19", false));
+        assert_eq!(voices.len(), 11);
+        for (i, v) in voices.iter().enumerate() {
+            assert_eq!(v.id, i.to_string());
+            assert_eq!(v.name, format!("Speaker {i}"));
+            assert_eq!(v.gender, Gender::Unknown);
+            assert_eq!(v.language_codes[0].bcp47, "en-US");
+            assert_eq!(v.language_codes[0].iso639_3, "eng");
+        }
+    }
+
+    #[test]
+    fn test_voices_for_info_kokoro_traits_never_leave_the_english_pack() {
+        // a non-English Kokoro pack with an `af_*`-style name: the prefix
+        // must not re-tag the voice as English
+        let mut info = kokoro_en_info("kokoro-zh_en-int8", true);
+        info.language = vec![SherpaLanguage {
+            lang_code: "zh".to_string(),
+            language_name: "Chinese".to_string(),
+            country: "CN".to_string(),
+        }];
+        info.voice_names = [("0".to_string(), "af_bella".to_string())]
+            .into_iter()
+            .collect();
+        let voices = voices_for_info(&info);
+        assert_eq!(voices[0].name, "af_bella");
+        assert_eq!(voices[0].language_codes[0].bcp47, "zh-CN");
+        // the gender from the name convention is still reported
+        assert_eq!(voices[0].gender, Gender::Female);
+    }
+
+    #[test]
+    fn test_voices_for_info_piper_single_speaker_keeps_id_and_gets_regional_tag() {
+        let engine = SherpaOnnxEngine::new(r#"{"modelId":"piper-en_US-amy-low"}"#);
+        let info = engine
+            .models
+            .get("piper-en_US-amy-low")
+            .expect("in registry");
+        let voices = voices_for_info(info);
+        assert_eq!(voices.len(), 1);
+        assert_eq!(voices[0].id, "0");
+        assert_eq!(voices[0].name, "Speaker 0");
+        // `en` + country `US` → the regional tag, with the display name
+        // derived from the tag rather than from the registry's "English"
+        assert_eq!(voices[0].language_codes[0].bcp47, "en-US");
+        assert_eq!(voices[0].language_codes[0].iso639_3, "eng");
+        assert_eq!(
+            voices[0].language_codes[0].display,
+            crate::types::locale_display_name("en-US")
+        );
+        assert_ne!(voices[0].language_codes[0].display, "English");
+    }
+
+    #[test]
+    fn test_voices_for_info_unresolved_language_has_no_tag_and_keeps_the_name() {
+        // The registry's unresolved MMS rows: lang_code "unknown" with a
+        // country NAME. No tag can be derived; the display name is the
+        // registry's own rather than a compound like "unknown-Azerbaijan".
+        let info = SherpaModelInfo {
+            id: "mms_azj-script_cyrillic".to_string(),
+            model_type: "mms".to_string(),
+            engines: "sherpa-onnx".to_string(),
+            name: "azj-script_cyrillic".to_string(),
+            language: vec![SherpaLanguage {
+                lang_code: "unknown".to_string(),
+                language_name: "Unknown".to_string(),
+                country: "Azerbaijan".to_string(),
+            }],
+            sample_rate: 16_000,
+            num_speakers: 1,
+            quality: String::new(),
+            url: String::new(),
+            compression: false,
+            filesize_mb: 0.0,
+            license: "CC-BY-NC-4.0".to_string(),
+            license_url: String::new(),
+            voice_names: std::collections::BTreeMap::default(),
+        };
+        let voices = voices_for_info(&info);
+        assert_eq!(voices[0].language_codes[0].bcp47, "");
+        assert_eq!(voices[0].language_codes[0].display, "Unknown");
+        assert_eq!(voices[0].primary_language(), "");
+    }
+
+    #[test]
+    fn test_voices_for_info_voice_names_only_name_addressable_speakers() {
+        // a voice_names entry for a sid >= num_speakers is never emitted
+        let mut info = kokoro_en_info("kokoro-en-v0_19", true);
+        info.num_speakers = 3;
+        let voices = voices_for_info(&info);
+        assert_eq!(voices.len(), 3);
+        assert_eq!(voices[2].name, "af_nicole");
+    }
+
+    #[test]
+    fn test_voices_for_info_non_kokoro_names_do_not_get_kokoro_traits() {
+        // Supertonic's M1/F5 labels go through supertonic_voices; a vits
+        // pack with an `af_`-style label must not be read as Kokoro.
+        let mut info = kokoro_en_info("vits-x", true);
+        info.model_type = "vits".to_string();
+        let voices = voices_for_info(&info);
+        assert_eq!(voices[1].name, "af_bella");
+        assert_eq!(voices[1].gender, Gender::Unknown);
+        assert_eq!(voices[1].language_codes[0].bcp47, "en-US");
+    }
+
+    #[test]
+    fn test_sherpa_bcp47_against_the_real_kokoro_entries() {
+        // The exact rows from #160, through the real registry: both
+        // builds, every speaker, a tag that starts with `en-` — and no
+        // row carrying "English" where a tag belongs.
+        for id in ["kokoro-en-int8-v0_19", "kokoro-en-v0_19"] {
+            let engine = SherpaOnnxEngine::new(&format!(r#"{{"modelId":"{id}"}}"#));
+            let voices = engine.get_voices().expect("voices");
+            assert_eq!(voices.len(), 11, "{id}");
+            for v in &voices {
+                let tag = v.primary_language();
+                assert!(tag.starts_with("en-"), "{id}: bcp47 '{tag}'");
+                assert!(!tag.contains(' ') && !tag.starts_with('E'), "{id}: '{tag}'");
+            }
+        }
+    }
+
     #[test]
     fn test_engine_num_threads_parsed_from_credentials() {
         let engine = SherpaOnnxEngine::new(r#"{"numThreads":"4","provider":"cpu"}"#);
@@ -3610,6 +3929,7 @@ mod tests {
                 filesize_mb: 0.0,
                 license: String::new(),
                 license_url: String::new(),
+                voice_names: std::collections::BTreeMap::default(),
             };
             let lower = id.to_ascii_lowercase();
             let row = crate::sherpa_lang::default_bundle_for_model(&info);

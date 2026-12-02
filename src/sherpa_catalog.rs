@@ -177,6 +177,7 @@ mod tests {
             filesize_mb: 1.0,
             license: "MIT".to_string(),
             license_url: String::new(),
+            voice_names: std::collections::BTreeMap::default(),
         }
     }
 

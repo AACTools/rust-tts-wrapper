@@ -1645,6 +1645,7 @@ pub(crate) fn sherpa_registry_info(
         filesize_mb: model.filesize_mb,
         license: model.license.clone(),
         license_url: model.license_url.clone(),
+        voice_names: model.voice_names.clone().unwrap_or_default(),
     }
 }
 
