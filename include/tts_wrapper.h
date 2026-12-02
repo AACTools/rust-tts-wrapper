@@ -120,6 +120,12 @@ typedef struct tts_engine_info {
  * Install progress callback: overall fraction 0.0..=1.0, a stage name
  * (`download`, `verify`, `extract`, `post-install`, `done`), and the
  * caller's userdata pointer. Fires on the installing thread.
+ *
+ * `stage` is a NUL-terminated UTF-8 C string (`download`, `verify`,
+ * `extract`, `post-install` or `done`) valid only for the duration of
+ * the call — read it with a strlen-based decoder (`strlen`,
+ * `Marshal.PtrToStringUTF8`, `String(cString:)`, ctypes `c_char_p`,
+ * koffi `const char *`); no length is supplied.
  */
 typedef void (*CInstallProgress)(double, const char*, void*);
 
@@ -552,7 +558,9 @@ char *tts_model_info_json(const char *engine_id, const char *model_id);
  * # Safety
  * All pointers must be valid null-terminated C strings; the callbacks
  * (optional) must be sound for the duration of the call; `userdata`
- * is passed through untouched.
+ * is passed through untouched. The progress callback's stage pointer
+ * is a NUL-terminated string valid only for the duration of that
+ * callback invocation.
  */
 bool tts_model_install(const char *engine_id,
                        const char *model_id,

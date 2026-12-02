@@ -1645,6 +1645,7 @@ pub(crate) fn sherpa_registry_info(
         filesize_mb: model.filesize_mb,
         license: model.license.clone(),
         license_url: model.license_url.clone(),
+        voice_names: model.voice_names.clone().unwrap_or_default(),
     }
 }
 
@@ -1930,10 +1931,37 @@ pub extern "C" fn tts_model_info_json(
 /// Install progress callback: overall fraction 0.0..=1.0, a stage name
 /// (`download`, `verify`, `extract`, `post-install`, `done`), and the
 /// caller's userdata pointer. Fires on the installing thread.
+///
+/// `stage` is a NUL-terminated UTF-8 C string (`download`, `verify`,
+/// `extract`, `post-install` or `done`) valid only for the duration of
+/// the call — read it with a strlen-based decoder (`strlen`,
+/// `Marshal.PtrToStringUTF8`, `String(cString:)`, ctypes `c_char_p`,
+/// koffi `const char *`); no length is supplied.
 pub type CInstallProgress = Option<unsafe extern "C" fn(f64, *const c_char, *mut std::ffi::c_void)>;
 /// Cancellation probe; called between chunks/entries on the
 /// installing thread. True aborts the install.
 pub type CInstallCancelled = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> bool>;
+
+/// Hand a progress event to a C callback with the stage as a
+/// NUL-terminated C string.
+///
+/// The pipeline's stage labels are Rust `&str` literals — length-delimited
+/// with no terminator. Passing `as_ptr()` straight through made every
+/// binding's strlen-based decoder run on into adjacent rodata, so .NET saw
+/// labels like `downloadverify` (#158). The `CString` copy is owned here
+/// and outlives the callback.
+fn invoke_install_progress(
+    cb: unsafe extern "C" fn(f64, *const c_char, *mut std::ffi::c_void),
+    frac: f64,
+    stage: &str,
+    userdata: *mut std::ffi::c_void,
+) {
+    let c_stage = safe_cstring(stage);
+    // SAFETY: the caller's callback is sound for the duration of
+    // tts_model_install (its documented contract); `c_stage` is alive
+    // for this call and NUL-terminated.
+    unsafe { cb(frac, c_stage.as_ptr(), userdata) };
+}
 
 /// Install a model: verify → fetch (resumable `.part`, sha256, magic
 /// bytes, size floor) → extract → engine post-install (e.g. the G2P
@@ -1946,7 +1974,9 @@ pub type CInstallCancelled = Option<unsafe extern "C" fn(*mut std::ffi::c_void) 
 /// # Safety
 /// All pointers must be valid null-terminated C strings; the callbacks
 /// (optional) must be sound for the duration of the call; `userdata`
-/// is passed through untouched.
+/// is passed through untouched. The progress callback's stage pointer
+/// is a NUL-terminated string valid only for the duration of that
+/// callback invocation.
 #[no_mangle]
 pub extern "C" fn tts_model_install(
     engine_id: *const c_char,
@@ -1980,9 +2010,7 @@ pub extern "C" fn tts_model_install(
         }
         let prog = |frac: f64, stage: &str| {
             if let Some(cb) = progress {
-                // SAFETY: the caller's callback must be sound; the
-                // stage string outlives the call
-                unsafe { cb(frac, stage.as_ptr().cast(), userdata) };
+                invoke_install_progress(cb, frac, stage, userdata);
             }
         };
         let cancel = || {
@@ -2484,5 +2512,124 @@ mod poison_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         LAST_ERROR.clear_poison();
+    }
+}
+
+/// #158 regression: the install-progress stage crosses the C ABI as a
+/// NUL-terminated string. Every binding decodes the pointer with a
+/// strlen-based reader (`Marshal.PtrToStringUTF8`, `String(cString:)`,
+/// ctypes `c_char_p`, koffi `const char *`), so the callback below
+/// does the same — `CStr::from_ptr` with no length.
+#[cfg(test)]
+mod install_progress_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The sink the callback writes into, reached through `userdata`
+    /// exactly as a C consumer would.
+    type Sink = Mutex<Vec<(f64, String)>>;
+
+    /// `userdata` pointing at a sink (the `*const` → `*mut` cast is the
+    /// usual C idiom for an opaque context the callee only reads through).
+    fn userdata(sink: &Sink) -> *mut std::ffi::c_void {
+        std::ptr::from_ref(sink).cast_mut().cast()
+    }
+
+    unsafe extern "C" fn record(frac: f64, stage: *const c_char, ud: *mut std::ffi::c_void) {
+        assert!(!stage.is_null(), "stage pointer must never be null");
+        // strlen-based decode — reads until the terminator, nothing else
+        let label = unsafe { CStr::from_ptr(stage) }
+            .to_string_lossy()
+            .into_owned();
+        let sink = unsafe { &*(ud as *const Sink) };
+        sink.lock().unwrap().push((frac, label));
+    }
+
+    /// The documented stage set, in pipeline order with a sample fraction
+    /// each. `CInstallProgress`'s doc comment is the contract; this is
+    /// the same list.
+    const DOCUMENTED_STAGES: [(f64, &str); 5] = [
+        (0.0, "download"),
+        (0.25, "verify"),
+        (0.5, "extract"),
+        (0.75, "post-install"),
+        (1.0, "done"),
+    ];
+
+    fn expected_labels() -> Vec<(f64, String)> {
+        DOCUMENTED_STAGES
+            .iter()
+            .map(|(f, s)| (*f, (*s).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn stage_labels_arrive_as_exact_nul_terminated_c_strings() {
+        let sink = Sink::new(Vec::new());
+        let ud = userdata(&sink);
+        for (frac, stage) in DOCUMENTED_STAGES {
+            invoke_install_progress(record, frac, stage, ud);
+        }
+        // label AND fraction arrive untouched — no trailing rodata
+        assert_eq!(sink.into_inner().unwrap(), expected_labels());
+    }
+
+    /// The deterministic reproduction of the reported symptom: the
+    /// `&str` handed to the trampoline is a sub-slice of a longer
+    /// buffer whose next bytes are NOT a NUL. A bare `as_ptr()` makes
+    /// the callback read past the label ("downloadGARBAGE…"); the
+    /// `CString` copy stops the read at the slice's end.
+    #[test]
+    fn stage_slice_followed_by_non_nul_bytes_still_terminates_at_its_end() {
+        let sink = Sink::new(Vec::new());
+        let ud = userdata(&sink);
+        for (frac, stage) in DOCUMENTED_STAGES {
+            // the label, then bytes a strlen-based reader would happily
+            // keep reading if the terminator were missing
+            let buffer = format!("{stage}NEXT-LABEL-RODATA");
+            let stage: &str = &buffer[..stage.len()];
+            assert!(
+                buffer.as_bytes()[stage.len()] != 0,
+                "fixture: the byte after the slice must not be NUL"
+            );
+            invoke_install_progress(record, frac, stage, ud);
+        }
+        assert_eq!(
+            sink.into_inner().unwrap(),
+            expected_labels(),
+            "a length-delimited slice must not leak the bytes after it"
+        );
+    }
+
+    /// Interior NULs never occur in the pipeline's labels, but the
+    /// trampoline must not panic across the ABI if one ever did —
+    /// `safe_cstring` drops the NUL rather than truncating silently.
+    #[test]
+    fn stage_with_interior_nul_neither_panics_nor_truncates() {
+        let sink = Sink::new(Vec::new());
+        invoke_install_progress(record, 0.0, "down\0load", userdata(&sink));
+        assert_eq!(sink.into_inner().unwrap()[0].1, "download");
+    }
+
+    /// Non-ASCII survives the round trip as UTF-8 (the contract says
+    /// UTF-8, the decoders all assume it).
+    #[test]
+    fn stage_is_utf_8() {
+        let sink = Sink::new(Vec::new());
+        invoke_install_progress(record, 0.0, "téléchargement ✓", userdata(&sink));
+        assert_eq!(sink.into_inner().unwrap()[0].1, "téléchargement ✓");
+    }
+
+    /// The trampoline is wired to the public ABI: `tts_model_install`'s
+    /// callback type is the one the trampoline invokes.
+    #[test]
+    fn trampoline_matches_the_abi_callback_type() {
+        let cb: unsafe extern "C" fn(f64, *const c_char, *mut std::ffi::c_void) = record;
+        let progress: CInstallProgress = Some(cb);
+        let sink = Sink::new(Vec::new());
+        if let Some(cb) = progress {
+            invoke_install_progress(cb, 1.0, "done", userdata(&sink));
+        }
+        assert_eq!(sink.into_inner().unwrap()[0], (1.0, "done".to_string()));
     }
 }

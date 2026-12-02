@@ -103,6 +103,77 @@ mod audit {
         }
     }
 
+    // ── sherpa-onnx installed voices ───────────────────────────────
+    /// #160: every voice the installed-voice catalogue emits for the
+    /// sherpa engine carries a well-formed BCP-47 tag — or none, for
+    /// registry rows whose language could not be resolved — never the
+    /// human-readable `language_name` (Kokoro once reported `English`
+    /// in every row). Pinned against the full embedded registry so a
+    /// registry bump that reintroduces a name-as-tag fails here.
+    #[cfg(feature = "sherpaonnx")]
+    mod sherpaonnx {
+        use crate::sherpa_registry_info;
+        use crate::sherpaonnx_engine::{sherpa_bcp47, voices_for_info};
+
+        /// `lang[-SCRIPT][-REGION]` with lang 2–3 lowercase alpha, script
+        /// 4 Titlecase, region 2 UPPER or 3 digit — and nothing else.
+        fn is_tag_shape(tag: &str) -> bool {
+            let mut parts = tag.split('-');
+            let lang = parts.next().unwrap_or("");
+            let lang_ok = (2..=3).contains(&lang.len())
+                && lang.bytes().all(|b| b.is_ascii_lowercase() && b != b' ');
+            lang_ok
+                && parts.all(|p| {
+                    (p.len() == 2 && p.bytes().all(|b| b.is_ascii_uppercase()))
+                        || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
+                        || (p.len() == 4 && p.bytes().all(|b| b.is_ascii_uppercase()))
+                })
+        }
+
+        #[test]
+        fn installed_voice_bcp47_is_a_tag_never_a_display_name() {
+            let mut checked = 0usize;
+            for (id, m) in sherpa_onnx_models::models() {
+                let info = sherpa_registry_info(m);
+                for v in voices_for_info(&info) {
+                    let tag = v.primary_language();
+                    if !tag.is_empty() {
+                        assert!(
+                            is_tag_shape(tag),
+                            "{id} voice {}: bcp47 '{tag}' is not a BCP-47 tag — a display name leaked in?",
+                            v.id
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+            // the pinned registry carries ~11.6k speakable voices; a
+            // count below this means the audit stopped reaching them
+            assert!(
+                checked > 11_000,
+                "installed-voice audit covered only {checked} voices"
+            );
+        }
+
+        #[test]
+        fn tag_derivation_adds_region_only_from_an_iso_country_code() {
+            // region recorded as ISO 3166-1 alpha-2 → appended
+            assert_eq!(sherpa_bcp47("en", "US"), "en-US");
+            assert_eq!(sherpa_bcp47("pt", "BR"), "pt-BR");
+            // already regional / scripted → untouched (no double region)
+            assert_eq!(sherpa_bcp47("en-GB", "GB"), "en-GB");
+            assert_eq!(sherpa_bcp47("yue", "HK"), "yue-HK");
+            // no region, or one that is not a country code → the bare code
+            assert_eq!(sherpa_bcp47("en", ""), "en");
+            assert_eq!(sherpa_bcp47("en", "Unknown"), "en");
+            assert_eq!(sherpa_bcp47("fa", "en"), "fa");
+            // unresolvable rows → no tag at all, never `unknown-<country name>`
+            assert_eq!(sherpa_bcp47("unknown", "Azerbaijan"), "");
+            assert_eq!(sherpa_bcp47("", "US"), "");
+            assert_eq!(sherpa_bcp47("mul", ""), "mul");
+        }
+    }
+
     // ── floravox ───────────────────────────────────────────────────
     #[cfg(feature = "floravox")]
     mod floravox {

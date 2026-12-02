@@ -313,6 +313,11 @@ pub struct SherpaModelInfo {
     pub license: String,
     /// Human-readable URL for the full licence text. Empty when omitted.
     pub license_url: String,
+    /// Registry speaker labels for multi-speaker packs, keyed by the
+    /// numeric speaker id (`"0" => "af_bella"` for Kokoro en-v0_19).
+    /// Empty when the registry has none — voices then fall back to
+    /// `"Speaker N"` (#160).
+    pub voice_names: std::collections::BTreeMap<String, String>,
 }
 
 /// A language entry within a Sherpa-ONNX model.

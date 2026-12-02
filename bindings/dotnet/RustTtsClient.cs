@@ -528,11 +528,28 @@ public class RustTtsClient : AbstractTtsClient
     /// <summary>DotNetTtsWrapper uses 0–100; Rust uses 0.0–2.0 (1.0 = normal).</summary>
     private static float VolumeToFloat(int volume) => Math.Clamp(volume, 0, 100) / 50.0f;
 
+    /// <summary>
+    /// The native <c>tts_voice.language</c> is a display string —
+    /// <c>"American English [en-US]"</c> — or the bare tag when the engine
+    /// has no display name. Split it so <c>Bcp47</c> is a real tag (#160:
+    /// this used to copy the whole string, display name included).
+    /// </summary>
+    internal static (string Bcp47, string Display) SplitLanguage(string? nativeLanguage)
+    {
+        var s = nativeLanguage ?? "";
+        var open = s.LastIndexOf(" [", StringComparison.Ordinal);
+        if (open > 0 && s.EndsWith(']'))
+        {
+            return (s[(open + 2)..^1], s[..open]);
+        }
+        return (s, s);
+    }
+
     private static DotNetTtsWrapper.Models.TtsVoice MapVoice(NativeVoice native)
     {
-        // native.Language is BCP47-ish; map into LanguageCodes list so
-        // consumers using DotNetTtsWrapper's LanguageInfo type are happy.
-        var lang = native.Language;
+        var (bcp47, display) = SplitLanguage(native.Language);
+        // map into LanguageCodes list so consumers using DotNetTtsWrapper's
+        // LanguageInfo type are happy.
         return new DotNetTtsWrapper.Models.TtsVoice
         {
             Id = native.Id,
@@ -543,9 +560,9 @@ public class RustTtsClient : AbstractTtsClient
             {
                 new()
                 {
-                    Bcp47 = lang,
-                    Iso639_3 = lang.Length >= 2 ? lang.Split('-')[0] : lang,
-                    Display = lang,
+                    Bcp47 = bcp47,
+                    Iso639_3 = bcp47.Length >= 2 ? bcp47.Split('-')[0] : bcp47,
+                    Display = display,
                 },
             },
         };

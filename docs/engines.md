@@ -310,6 +310,33 @@ registry crate (canonical:
 Models load from `~/.rust-tts-wrapper/sherpaonnx/`; refresh the
 registry with `cargo update -p sherpa-onnx-models`.
 
+#### Installed layout and licences (#159)
+
+The registry's `license` field describes the **model weights**. The
+upstream piper / coqui / mimic3 / melo and kokoro archives bundle more
+than weights: every one of them ships `espeak-ng-data/` (about 17 MB in
+the kokoro archives), which is [eSpeak-ng](https://github.com/espeak-ng/espeak-ng)'s
+GPL-3.0 phoneme data — not covered by the model's license, and shipped
+with no notice of its own. Sherpa-ONNX 2.x removed the runtime
+phonemizer and never reads the directory.
+
+`tts_model_install` therefore **drops `espeak-ng-data/` at install
+time**. An installed model directory contains exactly the licensed
+model files (`model[.int8].onnx`, `voices.bin`, `tokens.txt`, any
+`dict/` / `lexicon-*.txt`, the archive's `LICENSE`, the generated
+`lexicon.txt`, and the `.installed` manifest), so a directory installed
+through the wrapper can be redistributed under the model's own license.
+The manifest's `files` list describes the pruned layout. This is a
+change from earlier releases only in what is *absent* — no engine code
+path read the directory. A staging retained from an earlier failed
+install is pruned on retry. Users who place models themselves
+(`modelPath`, adoption) keep whatever their archive contained.
+
+The registry marks archives that bundle the directory with
+`espeak_data: "espeak-ng-data"`; see the registry's README section
+*"Archive contents vs. license"* for the provenance findings on
+`kokoro-int8-en-v0_19` and a verified strip-and-repack recipe.
+
 ### Non-English Piper via VoiceGarden G2P (`sherpa-g2p` feature, #82)
 
 Non-English piper voices under sherpa-onnx 2.x have no phonetic

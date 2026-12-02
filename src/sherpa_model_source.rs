@@ -320,6 +320,10 @@ fn install_locked_with(
         .is_some_and(|m| m.id == id && m.sha256.eq_ignore_ascii_case(&sha256));
     if staged_already {
         progress(0.75, "verify"); // bytes already verified
+                                  // a staging retained from before #159 may still carry the
+                                  // unused espeak-ng-data — the manifest's file list is
+                                  // informational only, so dropping the directory here is safe
+        std::fs::remove_dir_all(staging.join(ESPEAK_DATA_DIR)).ok();
     } else {
         std::fs::remove_dir_all(&staging).ok();
         std::fs::create_dir_all(&staging)
@@ -345,6 +349,11 @@ fn install_locked_with(
             progress,
             cancel,
         )?);
+        // #159: the piper/coqui/kokoro/… archives bundle espeak-ng-data,
+        // which sherpa-onnx 2.x never reads and which is GPL-3.0 — not
+        // covered by the entry's `license`. Drop it before the manifest
+        // so an installed pack is exactly the licensed model files.
+        prune_unused_espeak_data(&staging, &mut files);
         // the manifest goes in BEFORE the bundle gate: it is the
         // retained-staging marker, and its digest pins the bytes
         InstallManifest {
@@ -411,6 +420,39 @@ fn is_hf_dir_url(url: &str) -> bool {
     url.contains("/resolve/")
         && !has_archive_ext(url)
         && !url.to_ascii_lowercase().ends_with(".onnx")
+}
+
+/// The espeak-ng phoneme-data directory the upstream piper / coqui /
+/// mimic3 / melo / kokoro archives bundle at their root.
+const ESPEAK_DATA_DIR: &str = "espeak-ng-data";
+
+/// Drop `espeak-ng-data/` from a staged install (#159): the directory
+/// on disk and its entries from the manifest's file list.
+///
+/// sherpa-onnx 2.x removed the runtime espeak phonemizer and no config
+/// builder in this crate ever sets `data_dir`, so the directory is
+/// never read. It is, however, espeak-ng's GPL-3.0 phoneme data — about
+/// 17 MB in the kokoro archives — which the registry entry's `license`
+/// does not cover and which the archive ships no notice for. Removing
+/// it makes an installed pack exactly the licensed model files, so a
+/// user who redistributes the install directory redistributes only what
+/// the model's licence grants.
+///
+/// Best-effort by design: a failure to remove leaves the data in place
+/// (no functional consequence) rather than failing a verified install.
+/// Paths in `files` are platform-separated (`to_string_lossy` of a
+/// `PathBuf`), hence the `Path::starts_with` check.
+fn prune_unused_espeak_data(staging: &std::path::Path, files: &mut Vec<String>) {
+    let dir = staging.join(ESPEAK_DATA_DIR);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!(
+            "sherpa: could not remove unused {} from the staged install ({e}) — left in place",
+            dir.display()
+        ),
+    }
+    files.retain(|f| !std::path::Path::new(f).starts_with(ESPEAK_DATA_DIR));
 }
 
 /// Fetch + extract the model's files into `staging` (archive, MMS
@@ -659,6 +701,41 @@ mod tests {
             h2.set_cksum();
             tar.append_data(&mut h2, "voice/tokens.txt", std::io::Cursor::new(b"tok\n"))
                 .unwrap();
+            // #159: the real archives bundle espeak-ng-data/ at the root
+            // — the installer must drop it (unused under sherpa-onnx 2.x,
+            // GPL-3.0, not covered by the entry's license). A nested
+            // entry and a same-prefix sibling that must both be handled.
+            let mut h3 = tar::Header::new_gnu();
+            h3.set_size(6);
+            h3.set_mode(0o644);
+            h3.set_cksum();
+            tar.append_data(
+                &mut h3,
+                "voice/espeak-ng-data/en_dict",
+                std::io::Cursor::new(b"gplpho"),
+            )
+            .unwrap();
+            let mut h4 = tar::Header::new_gnu();
+            h4.set_size(6);
+            h4.set_mode(0o644);
+            h4.set_cksum();
+            tar.append_data(
+                &mut h4,
+                "voice/espeak-ng-data/voices/!v/en",
+                std::io::Cursor::new(b"gplpho"),
+            )
+            .unwrap();
+            // a licensed file whose name merely shares the prefix stays
+            let mut h5 = tar::Header::new_gnu();
+            h5.set_size(3);
+            h5.set_mode(0o644);
+            h5.set_cksum();
+            tar.append_data(
+                &mut h5,
+                "voice/espeak-ng-data-notes.txt",
+                std::io::Cursor::new(b"ok\n"),
+            )
+            .unwrap();
             tar.finish().unwrap();
         }
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -896,5 +973,131 @@ mod tests {
             models_dir().join(id).join("model.onnx").is_file(),
             "the install committed"
         );
+    }
+
+    /// Shared setup for the offline English installs below: a temp models
+    /// dir and an unusable bundle cache so the install is deterministic
+    /// with or without `sherpa-g2p`, online or off.
+    fn offline_install_env() -> (
+        tempfile::TempDir,
+        std::sync::MutexGuard<'static, ()>,
+        EnvGuard,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = crate::local_models::test_util::env_lock();
+        let guard = EnvGuard {
+            models: std::env::var_os("TTS_MODELS_DIR"),
+            vg: std::env::var_os("VOICEGARDEN_LEXICON_DIR"),
+        };
+        std::env::set_var("TTS_MODELS_DIR", tmp.path());
+        let bad_cache = tmp.path().join("bad-bundle-cache");
+        std::fs::write(&bad_cache, b"not a directory").unwrap();
+        std::env::set_var("VOICEGARDEN_LEXICON_DIR", &bad_cache);
+        (tmp, env, guard)
+    }
+
+    /// #159: the bundled `espeak-ng-data/` is dropped at install time —
+    /// unused under sherpa-onnx 2.x and GPL-3.0, which the entry's
+    /// `license` does not cover — while every licensed model file stays,
+    /// and the manifest lists only what is on disk.
+    #[test]
+    fn install_drops_unused_espeak_data_and_keeps_licensed_files() {
+        let (_tmp, _env, _guard) = offline_install_env();
+        let id = "piper-en_US-amy-low";
+        install_with_fetcher(id, &FakeArchiveHttp, &fake_sha(), &|_, _| {}, &|| false)
+            .expect("offline English install");
+        let dir = models_dir().join(id);
+        assert!(dir.join("model.onnx").is_file());
+        assert!(dir.join("tokens.txt").is_file());
+        // the unused directory is gone, root and nested entries alike
+        assert!(
+            !dir.join(ESPEAK_DATA_DIR).exists(),
+            "espeak-ng-data must not survive the install"
+        );
+        // a licensed file that merely shares the prefix is untouched
+        assert!(
+            dir.join("espeak-ng-data-notes.txt").is_file(),
+            "prefix-sharing licensed file must stay"
+        );
+        // the manifest describes the pruned layout
+        let manifest = InstallManifest::read_from(&dir).expect("manifest");
+        assert!(manifest.files.iter().any(|f| f == "model.onnx"));
+        assert!(
+            manifest
+                .files
+                .iter()
+                .all(|f| !std::path::Path::new(f).starts_with(ESPEAK_DATA_DIR)),
+            "manifest still lists espeak entries: {:?}",
+            manifest.files
+        );
+    }
+
+    /// #158 (pipeline half): every stage label the install pipeline
+    /// emits is one of the documented set — pinning the exact strings
+    /// the C ABI promises and the bindings switch on.
+    #[test]
+    fn install_stage_labels_are_the_documented_set() {
+        const DOCUMENTED: [&str; 5] = ["download", "verify", "extract", "post-install", "done"];
+        let (_tmp, _env, _guard) = offline_install_env();
+        let stages: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+        install_with_fetcher(
+            "piper-en_US-amy-low",
+            &FakeArchiveHttp,
+            &fake_sha(),
+            &|_, s| stages.borrow_mut().push(s.to_string()),
+            &|| false,
+        )
+        .expect("offline English install");
+        let stages = stages.into_inner();
+        for s in &stages {
+            assert!(
+                DOCUMENTED.contains(&s.as_str()),
+                "undocumented stage label '{s}' (add it to CInstallProgress's doc)"
+            );
+        }
+        // a full install always walks the core four; post-install only
+        // fires for needs_bundle locales under sherpa-g2p
+        for required in ["download", "verify", "extract", "done"] {
+            assert!(
+                stages.iter().any(|s| s == required),
+                "missing stage {required}"
+            );
+        }
+        // done is last, exactly once
+        assert_eq!(stages.last().map(String::as_str), Some("done"));
+        assert_eq!(stages.iter().filter(|s| s.as_str() == "done").count(), 1);
+    }
+
+    /// #159 unit: the prune removes the directory and filters the
+    /// manifest list on this platform's separator, leaving a
+    /// prefix-sharing sibling alone; a missing directory is not an error.
+    #[test]
+    fn prune_unused_espeak_data_removes_dir_and_filters_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path();
+        std::fs::create_dir_all(staging.join(ESPEAK_DATA_DIR).join("voices")).unwrap();
+        std::fs::write(staging.join(ESPEAK_DATA_DIR).join("en_dict"), b"x").unwrap();
+        std::fs::write(
+            staging.join(ESPEAK_DATA_DIR).join("voices").join("!v"),
+            b"x",
+        )
+        .unwrap();
+        std::fs::write(staging.join("espeak-ng-data-notes.txt"), b"x").unwrap();
+        std::fs::write(staging.join("model.onnx"), b"x").unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut files = vec![
+            "model.onnx".to_string(),
+            format!("{ESPEAK_DATA_DIR}{sep}en_dict"),
+            format!("{ESPEAK_DATA_DIR}{sep}voices{sep}!v"),
+            "espeak-ng-data-notes.txt".to_string(),
+        ];
+        prune_unused_espeak_data(staging, &mut files);
+        assert!(!staging.join(ESPEAK_DATA_DIR).exists());
+        assert!(staging.join("model.onnx").is_file());
+        assert!(staging.join("espeak-ng-data-notes.txt").is_file());
+        assert_eq!(files, vec!["model.onnx", "espeak-ng-data-notes.txt"]);
+        // idempotent: a second pass on the pruned tree is a no-op
+        prune_unused_espeak_data(staging, &mut files);
+        assert_eq!(files, vec!["model.onnx", "espeak-ng-data-notes.txt"]);
     }
 }
