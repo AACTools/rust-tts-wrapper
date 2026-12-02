@@ -1344,6 +1344,7 @@ fn write_wav(path: &std::path::Path, samples: &[f32], sample_rate: i32) -> bool 
 /// (endpoint died mid-utterance) returns `true`: the user heard part
 /// of it, and a fallback would replay the whole thing from the top.
 #[cfg(windows)]
+#[allow(clippy::too_many_lines)] // one linear WASAPI setup/play/teardown sequence
 fn play_pcm_wasapi(samples: &[f32], sample_rate: u32) -> bool {
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator,
@@ -1398,7 +1399,7 @@ fn play_pcm_wasapi(samples: &[f32], sample_rate: u32) -> bool {
                     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                     hns_2s,
                     0,
-                    &format,
+                    std::ptr::from_ref(&format),
                     None,
                 )
                 .is_err()
@@ -1414,7 +1415,7 @@ fn play_pcm_wasapi(samples: &[f32], sample_rate: u32) -> bool {
             };
 
             let mut written = 0usize; // frames
-            let total = samples.len() as usize;
+            let total = samples.len();
             let bytes_of = |frames: u32| (frames as usize) * 4;
 
             // pre-fill before Start so playback begins immediately
@@ -1471,7 +1472,7 @@ fn play_pcm_wasapi(samples: &[f32], sample_rate: u32) -> bool {
             if ok {
                 // drain what the endpoint still holds before stopping
                 let _ = client.GetCurrentPadding().map(|padding| {
-                    let remaining_ms = (padding as u64 * 1000) / sample_rate as u64;
+                    let remaining_ms = (u64::from(padding) * 1000) / u64::from(sample_rate);
                     std::thread::sleep(std::time::Duration::from_millis(remaining_ms + 20));
                 });
             }
@@ -1526,9 +1527,9 @@ fn play_wav_file(path: &std::path::Path) {
             .spawn()
             .map(register_fallback_player)
     } else if cfg!(target_os = "windows") {
-        let p = path.to_string_lossy().replace('\'', "''");
         #[cfg(target_os = "windows")]
         use std::os::windows::process::CommandExt;
+        let p = path.to_string_lossy().replace('\'', "''");
         let mut cmd = std::process::Command::new("powershell");
         cmd.args([
             "-NoProfile",
