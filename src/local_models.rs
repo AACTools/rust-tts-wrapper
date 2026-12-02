@@ -220,7 +220,11 @@ impl CatalogueVoice {
 }
 
 /// Progress callback: overall fraction 0.0..=1.0 plus a stage name
-/// (`download`, `verify`, `extract`, `post-install`).
+/// (`download`, `verify`, `extract`, `post-install`, `done`). The
+/// stage set is pinned by `install_progress_tests` in `lib.rs` (ABI
+/// termination) and `install_stage_labels_are_the_documented_set` in
+/// `sherpa_model_source.rs` (pipeline) — add a label to both, and to
+/// the C ABI docs, when introducing a stage.
 pub type ProgressFn<'a> = &'a dyn Fn(f64, &str);
 /// Cancellation probe — checked between chunks/entries; true aborts.
 pub type CancelFn<'a> = &'a dyn Fn() -> bool;
