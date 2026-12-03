@@ -78,8 +78,8 @@ for sherpa — e.g. `modelPath: C:\models` with `modelId:
 piper-en_US-john-medium` resolves `C:\models\piper-en_US-john-medium`).
 Omit `modelPath` to use the default install dir
 (`~/.rust-tts-wrapper/sherpaonnx`, relocatable via `TTS_MODELS_DIR`).
-| qwen3-local | `modelsDir` (required), `threads`, `temperature`, `topK`, `maxTokens` |
-| omnivoice-local | `modelPath`, `codecPath` (required GGUFs), `numSteps`, `seed`, `instruct`, `device`, `language`, `wordAligner` (opt-in, `word-align` feature) |
+| qwen3-local | `modelsDir` (required), `threads`, `temperature`, `topK`, `maxTokens`, `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
+| omnivoice-local | `modelPath`, `codecPath` (required GGUFs), `numSteps`, `seed`, `instruct`, `device`, `language`, `wordAligner` (opt-in, `word-align` feature), `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
 | floravox | `modelsDir`, `modelId`, `misaki`, `chars`, `speaker` |
 | pocket | `bundleDir`, `reference` |
 
@@ -256,6 +256,21 @@ follow-up). Note: the middleware accumulates the synthesized audio
 (~112 KB/s) when a boundary sink is attached — bounded by the
 utterance length.
 
+
+### Phoneme respelling (`ssml-phoneme` feature, #109)
+
+Plain-text-only engines (`omnivoice-local`, `qwen3-local`) can accept
+SSML `<phoneme ph="…">` tags: the ByT5 P2G model respells the IPA as
+a word in the engine's language's orthography, and the engine
+receives plain text it pronounces correctly. Add the `ssml-phoneme`
+feature and a `p2gModel` credential naming a directory containing
+`encoder_model.onnx` + `decoder_model.onnx` (the int8 pair from
+[willwade/byt5-p2g-multilingual-tiny](https://huggingface.co/willwade/byt5-p2g-multilingual-tiny)
+— 19 MB, 264 languages, Apache-2.0 data/CC-BY-SA). The `p2gLang`
+credential overrides the language tag (defaults to the engine's first
+voice's language). Respelling is inherently lossy — homophones exist
+— and shipped as a best-effort tier; the model card's held-out
+measurements are the quality record.
 
 ### floravox
 

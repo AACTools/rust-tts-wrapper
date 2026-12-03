@@ -65,7 +65,7 @@ impl PhonemeTransformEngine {
                 out.push_str(&rest[start..]);
                 return out;
             };
-            let tag = &rest[start..start + tag_end + 1];
+            let tag = &rest[start..=(start + tag_end)];
             // extract ph="…"
             let ph = extract_attr(tag, "ph");
             // find </phoneme>
@@ -118,6 +118,47 @@ fn extract_attr(tag: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Replace every `<phoneme ph="…">…</phoneme>` with the respelling
+/// from `respell`. Extracted as a free function so the SSML text
+/// surgery is testable without the model (loop-review finding).
+///
+/// Unrespellable phonemes (P2G failure) fall back to the tag's text
+/// content — a wrong pronunciation beats no speech.
+fn transform_phoneme_tags(text: &str, respell: &dyn Fn(&str) -> Result<String, String>) -> String {
+    if !text.contains("<phoneme") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<phoneme") {
+        out.push_str(&rest[..start]);
+        let Some(tag_end) = rest[start..].find('>') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let tag = &rest[start..=start + tag_end];
+        let ph = extract_attr(tag, "ph");
+        let after_tag = &rest[start + tag_end + 1..];
+        let Some(close) = after_tag.find("</phoneme>") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner_text = &after_tag[..close];
+        let replacement = if let Some(ipa) = ph {
+            match respell(&ipa) {
+                Ok(spelled) => spelled,
+                Err(_) => inner_text.to_string(),
+            }
+        } else {
+            inner_text.to_string()
+        };
+        out.push_str(&replacement);
+        rest = &after_tag[close + "</phoneme>".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 impl TtsEngine for PhonemeTransformEngine {
@@ -216,6 +257,7 @@ impl std::fmt::Debug for PhonemeTransformEngine {
         f.debug_struct("PhonemeTransformEngine")
             .field("inner", &self.inner)
             .field("lang_tag", &self.lang_tag)
+            .field("p2g", &"<model>")
             .finish()
     }
 }
@@ -285,44 +327,66 @@ mod tests {
             Some("h ə ˈ l oʊ".into())
         );
         assert_eq!(
-            extract_attr(r#"<phoneme ph='test'>"#, "ph"),
+            extract_attr(r"<phoneme ph='test'>", "ph"),
             Some("test".into())
         );
         assert_eq!(extract_attr("<phoneme>", "ph"), None);
     }
 
-    /// The SSML transform replaces <phoneme> with the P2G respelling,
-    /// leaving everything else untouched. Proven against the real
-    /// model by the byt5_p2g tests; here the P2G is mocked via a
-    /// string-replacement seam (the middleware's transform is pure
-    /// text manipulation once the respelling is done).
+    /// The SSML text surgery, tested without the model via a mock
+    /// respell closure (loop-review finding: the core surgery had no
+    /// model-free coverage).
     #[test]
     fn phoneme_tags_are_replaced_and_plain_text_passes_through() {
-        // The middleware is text-only once the P2G has produced a
-        // string — the transformation logic is testable without the
-        // model by checking the shape of the replacement.
-        // For the unit test, we can't load the real model; instead
-        // verify the tag extraction and replacement logic directly.
-        let tag = r#"<phoneme ph="h ə ˈ l oʊ">hello</phoneme>"#;
-        let ph = extract_attr(tag, "ph");
-        assert_eq!(ph, Some("h ə ˈ l oʊ".to_string()));
+        let ok = |ipa: &str| Ok(format!("[{ipa}]"));
+        let fail = |_: &str| Err("model exploded".to_string());
 
-        // The middleware replaces the tag content with the respelling.
-        // The exact respelling comes from the model (tested in
-        // byt5_p2g); the middleware's job is the text surgery.
-        let plain = "no phoneme tags here";
-        assert!(!plain.contains("<phoneme"));
+        // Single tag with surrounding text
+        assert_eq!(
+            transform_phoneme_tags("Say <phoneme ph=\"test\">word</phoneme> now", &ok),
+            "Say [test] now",
+        );
+        // Multiple tags with interleaved text
+        assert_eq!(
+            transform_phoneme_tags(
+                "a <phoneme ph=\"x\">1</phoneme> b <phoneme ph=\"y\">2</phoneme> c",
+                &ok,
+            ),
+            "a [x] b [y] c",
+        );
+        // Missing ph attribute → falls back to the tag's text content
+        assert_eq!(
+            transform_phoneme_tags("<phoneme>fallback</phoneme>", &ok),
+            "fallback",
+        );
+        // Unclosed tag → verbatim passthrough
+        let unclosed = "text <phoneme ph=\"x\">rest of string";
+        assert_eq!(transform_phoneme_tags(unclosed, &ok), unclosed);
+        // P2G failure → falls back to the tag's text content
+        assert_eq!(
+            transform_phoneme_tags("<phoneme ph=\"z\">backup</phoneme>", &fail),
+            "backup",
+        );
+        // No tags → unchanged
+        assert_eq!(transform_phoneme_tags("plain text", &ok), "plain text");
+        // Tag without closing > → verbatim passthrough
+        let no_gt = "text <phoneme ph=\"x\" rest";
+        assert_eq!(transform_phoneme_tags(no_gt, &ok), no_gt);
+        // Extra attributes alongside ph
+        assert_eq!(
+            transform_phoneme_tags("<phoneme alphabet=\"ipa\" ph=\"q\">word</phoneme>", &ok,),
+            "[q]",
+        );
     }
 
     #[test]
     #[ignore = "needs the ByT5 P2G ONNX models (see scripts/aligner/README.md)"]
     fn phoneme_respells_through_the_middleware() {
-        let dir = match std::env::var("BYT5_P2G_DIR") {
-            Ok(d) => std::path::PathBuf::from(d),
-            Err(_) => {
-                eprintln!("BYT5_P2G_DIR not set; skipping");
-                return;
-            }
+        let dir = if let Ok(d) = std::env::var("BYT5_P2G_DIR") {
+            std::path::PathBuf::from(d)
+        } else {
+            eprintln!("BYT5_P2G_DIR not set; skipping");
+            return;
         };
         let p2g = Arc::new(
             Byt5P2G::load(

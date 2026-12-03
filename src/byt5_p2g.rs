@@ -27,6 +27,9 @@ use std::sync::{Arc, Mutex};
 const BYTE_OFFSET: i64 = 3;
 const PAD_ID: i64 = 0;
 const EOS_ID: i64 = 1;
+/// Cap on the autoregressive decode loop — 20, matching the model's
+/// `generation_config.json` max_length (bootstrap + generated).
+const MAX_NEW_TOKENS: usize = 20;
 
 /// The P2G respeller: one ort session pair, reused per call.
 pub struct Byt5P2G {
@@ -118,13 +121,14 @@ impl Byt5P2G {
         let enc_shape = hidden.0;
         let enc_data = hidden.1;
         // Reshape [1, s, 256] for the decoder's cross-attention input.
+        #[allow(clippy::cast_possible_truncation)]
         let s = enc_shape[1] as usize;
+        #[allow(clippy::cast_possible_truncation)]
         let d = enc_shape[2] as usize;
 
         // Decoder: autoregressive loop from the [pad, eos] bootstrap.
         let mut dec_ids: Vec<i64> = vec![PAD_ID, EOS_ID];
         let mut generated: Vec<i64> = Vec::new();
-        const MAX_NEW_TOKENS: usize = 30;
 
         {
             let mut session = self.decoder.lock().map_err(|_| "decoder poisoned")?;
@@ -162,8 +166,7 @@ impl Byt5P2G {
                     .iter()
                     .enumerate()
                     .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                    .map(|(i, _)| i64::try_from(i).unwrap_or(0))
-                    .unwrap_or(0);
+                    .map_or(0, |(i, _)| i64::try_from(i).unwrap_or(0));
                 if best == EOS_ID {
                     break;
                 }
@@ -186,14 +189,14 @@ mod tests {
     #[test]
     fn encode_appends_eos() {
         let ids = encode("hi");
-        assert_eq!(ids, vec![b'h' as i64 + 3, b'i' as i64 + 3, 1]);
+        assert_eq!(ids, vec![i64::from(b'h') + 3, i64::from(b'i') + 3, 1]);
     }
 
     #[test]
     fn decode_drops_specials() {
-        assert_eq!(decode(&[b'h' as i64 + 3, b'i' as i64 + 3]), "hi");
+        assert_eq!(decode(&[i64::from(b'h') + 3, i64::from(b'i') + 3]), "hi");
         assert_eq!(
-            decode(&[0, 1, b'h' as i64 + 3, 2, b'i' as i64 + 3, 1]),
+            decode(&[0, 1, i64::from(b'h') + 3, 2, i64::from(b'i') + 3, 1]),
             "hi"
         );
         assert_eq!(decode(&[]), "");
@@ -209,12 +212,11 @@ mod tests {
     #[test]
     #[ignore = "needs the ByT5 P2G ONNX models (see scripts/aligner/README.md)"]
     fn respells_known_words() {
-        let dir = match std::env::var("BYT5_P2G_DIR") {
-            Ok(d) => std::path::PathBuf::from(d),
-            Err(_) => {
-                eprintln!("BYT5_P2G_DIR not set; skipping");
-                return;
-            }
+        let dir = if let Ok(d) = std::env::var("BYT5_P2G_DIR") {
+            std::path::PathBuf::from(d)
+        } else {
+            eprintln!("BYT5_P2G_DIR not set; skipping");
+            return;
         };
         let p2g = Byt5P2G::load(
             &dir.join("encoder_model.onnx"),
@@ -234,7 +236,7 @@ mod tests {
         for (lang, ipa, want) in cases {
             let out = p2g.respell(lang, ipa).expect("respell");
             let ok = out == want;
-            hits += ok as usize;
+            hits += usize::from(ok);
             eprintln!(
                 "  <{lang}>: {ipa} → '{out}' (want '{want}') {}",
                 if ok { "✓" } else { "" }

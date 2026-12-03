@@ -53,8 +53,10 @@ mod avsynth_engine;
 #[cfg(test)]
 mod bcp_audit;
 pub mod boundaries;
-pub mod byt5_p2g;
 #[cfg(feature = "byt5-p2g")]
+pub mod byt5_p2g;
+pub mod p2g_lang;
+#[cfg(feature = "ssml-phoneme")]
 pub mod ssml_transform;
 pub mod word_aligner;
 #[cfg(feature = "word-align")]
