@@ -167,6 +167,11 @@ pub fn create_engine(
     // `word-align`). Native/mixed-tier engines are never wrapped —
     // see word_aligner_mw's module docs.
     let engine = maybe_wrap_aligner(engine, engine_id, credentials_json);
+    // #109: plain-text-only engines get the <phoneme> P2G transform
+    // when a `p2gModel` directory is configured (features
+    // `ssml-phoneme` + the model's `encoder_model.onnx` +
+    // `decoder_model.onnx`). See ssml_transform's module docs.
+    let engine = maybe_wrap_phoneme_transform(engine, engine_id, credentials_json);
     if engine.engine_id() == "sherpaonnx" {
         // self-managed: the sherpa engine applies overrides at its
         // own text-prep and G2P seams (mode-aware)
@@ -610,6 +615,97 @@ fn maybe_wrap_aligner(
 /// is ignored and the engine passes through.
 #[cfg(not(feature = "word-align"))]
 fn maybe_wrap_aligner(
+    engine: Arc<dyn TtsEngine>,
+    _engine_id: &str,
+    _credentials_json: &str,
+) -> Arc<dyn TtsEngine> {
+    engine
+}
+
+/// Engines eligible for the <phoneme> P2G transform: those with no
+/// phoneme input at all (SSML pass-through or plain-text-only). Engines
+/// with native SSML/phoneme support (cloud, sherpa with phoneme
+/// voices) are never wrapped — their own phoneme handling is better.
+#[cfg(feature = "ssml-phoneme")]
+const PHONEME_TRANSFORM_ELIGIBLE: &[&str] = &["omnivoice-local", "qwen3-local"];
+
+/// Wrap a plain-text-only engine in the <phoneme> P2G transform
+/// middleware when the `p2gModel` credential names a directory with
+/// the ByT5 ONNX pair. The `p2gLang` credential (optional) overrides
+/// the language tag; otherwise it is derived from the engine's
+/// primary language.
+#[cfg(feature = "ssml-phoneme")]
+fn maybe_wrap_phoneme_transform(
+    engine: Arc<dyn TtsEngine>,
+    engine_id: &str,
+    credentials_json: &str,
+) -> Arc<dyn TtsEngine> {
+    use crate::byt5_p2g::Byt5P2G;
+    use crate::p2g_lang::bcp47_to_model_tag;
+    use crate::ssml_transform::PhonemeTransformEngine;
+    use std::path::PathBuf;
+
+    if !PHONEME_TRANSFORM_ELIGIBLE.contains(&engine_id) {
+        return engine;
+    }
+    let creds = parse_credentials(credentials_json);
+    let Some(model_dir) = creds.get("p2gModel").filter(|m| !m.is_empty()) else {
+        return engine;
+    };
+    let encoder = PathBuf::from(model_dir).join("encoder_model.onnx");
+    let decoder = PathBuf::from(model_dir).join("decoder_model.onnx");
+    if !encoder.is_file() || !decoder.is_file() {
+        eprintln!(
+            "p2g: model dir '{model_dir}' missing encoder_model.onnx or decoder_model.onnx; \
+             <phoneme> tags will pass through to the engine's own SSML handling"
+        );
+        return engine;
+    }
+    match Byt5P2G::load(&encoder, &decoder) {
+        Ok(p2g) => {
+            // The language tag: explicit credential > the engine's
+            // first voice's language > empty (the model gets a bare
+            // tag and uses its default)
+            let lang_tag = creds
+                .get("p2gLang")
+                .filter(|l| !l.is_empty())
+                .map(String::as_str)
+                .map(bcp47_to_model_tag)
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    engine
+                        .get_voices()
+                        .ok()
+                        .and_then(|voices| voices.first().map(|v| v.primary_language().to_string()))
+                        .map(|lang| bcp47_to_model_tag(&lang))
+                })
+                .unwrap_or_default();
+            if lang_tag.is_empty() {
+                eprintln!(
+                    "p2g: {engine_id} loaded but no language tag resolved \
+                     (set p2gLang or a voice with a language); <phoneme> passthrough"
+                );
+                return engine;
+            }
+            eprintln!("p2g: {engine_id} <phoneme> → ByT5 P2G respelling (lang: {lang_tag})");
+            Arc::new(PhonemeTransformEngine::new(
+                engine,
+                Arc::new(p2g),
+                &lang_tag,
+            ))
+        }
+        Err(e) => {
+            eprintln!(
+                "p2g: could not load ByT5 from '{model_dir}' ({e}); \
+                 <phoneme> tags will pass through"
+            );
+            engine
+        }
+    }
+}
+
+#[cfg(not(feature = "ssml-phoneme"))]
+fn maybe_wrap_phoneme_transform(
     engine: Arc<dyn TtsEngine>,
     _engine_id: &str,
     _credentials_json: &str,
