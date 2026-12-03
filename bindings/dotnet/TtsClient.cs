@@ -31,19 +31,19 @@ public static class Native
         }
     }
 
-    [DllImport(Lib)] public static extern IntPtr tts_create(string engineId, string credentialsJson);
+    [DllImport(Lib)] public static extern IntPtr tts_create([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string credentialsJson);
     [DllImport(Lib)] public static extern void tts_destroy(IntPtr ctx);
-    [DllImport(Lib)] public static extern int tts_speak(IntPtr ctx, string text);
-    [DllImport(Lib)] public static extern int tts_speak_ssml(IntPtr ctx, string ssml);
-    [DllImport(Lib)] public static extern int tts_speak_sync(IntPtr ctx, string text);
+    [DllImport(Lib)] public static extern int tts_speak(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+    [DllImport(Lib)] public static extern int tts_speak_ssml(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string ssml);
+    [DllImport(Lib)] public static extern int tts_speak_sync(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
     [DllImport(Lib)] public static extern void tts_stop(IntPtr ctx);
     [DllImport(Lib)] public static extern void tts_pause(IntPtr ctx);
     [DllImport(Lib)] public static extern void tts_resume(IntPtr ctx);
 
-    [DllImport(Lib)] public static extern int tts_synth_to_bytes(IntPtr ctx, string text, out IntPtr outBytes, out UIntPtr outLen);
+    [DllImport(Lib)] public static extern int tts_synth_to_bytes(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string text, out IntPtr outBytes, out UIntPtr outLen);
     [DllImport(Lib)] public static extern void tts_free_bytes(IntPtr bytes, UIntPtr len);
 
-    [DllImport(Lib)] public static extern void tts_set_voice(IntPtr ctx, string voiceId);
+    [DllImport(Lib)] public static extern void tts_set_voice(IntPtr ctx, [MarshalAs(UnmanagedType.LPUTF8Str)] string voiceId);
     [DllImport(Lib)] public static extern void tts_set_rate(IntPtr ctx, float rate);
     [DllImport(Lib)] public static extern void tts_set_pitch(IntPtr ctx, float pitch);
     [DllImport(Lib)] public static extern void tts_set_volume(IntPtr ctx, float volume);
@@ -94,17 +94,17 @@ public static class Native
     [DllImport(Lib)] public static extern int tts_check_credentials(IntPtr ctx);
 
     // #102 model-management additions (ABI-additive, PR #103).
-    [DllImport(Lib)] public static extern IntPtr tts_models_json(string? engineId);
-    [DllImport(Lib)] public static extern IntPtr tts_model_info_json(string? engineId, string modelId);
+    [DllImport(Lib)] public static extern IntPtr tts_models_json([MarshalAs(UnmanagedType.LPUTF8Str)] string? engineId);
+    [DllImport(Lib)] public static extern IntPtr tts_model_info_json([MarshalAs(UnmanagedType.LPUTF8Str)] string? engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
     [DllImport(Lib)] public static extern bool tts_model_install(
-        string engineId, string modelId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId,
         InstallProgressNative? progress, InstallCancelledNative? cancelled, IntPtr userdata);
-    [DllImport(Lib)] public static extern bool tts_model_uninstall(string engineId, string modelId);
-    [DllImport(Lib)] public static extern IntPtr tts_models_dir(string engineId);
-    [DllImport(Lib)] public static extern IntPtr tts_search_models_json(string query, int limit);
+    [DllImport(Lib)] public static extern bool tts_model_uninstall([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
+    [DllImport(Lib)] public static extern IntPtr tts_models_dir([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId);
+    [DllImport(Lib)] public static extern IntPtr tts_search_models_json([MarshalAs(UnmanagedType.LPUTF8Str)] string query, int limit);
     [DllImport(Lib)] public static extern IntPtr tts_installed_voice_catalog_json();
-    [DllImport(Lib)] public static extern IntPtr tts_create_for_model(string engineId, string modelId);
-    [DllImport(Lib)] public static extern bool tts_model_adopt(string engineId, string modelId);
+    [DllImport(Lib)] public static extern IntPtr tts_create_for_model([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
+    [DllImport(Lib)] public static extern bool tts_model_adopt([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
 
     /// <summary>(fraction, stage, userdata) — fires on the installing thread.</summary>
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -421,7 +421,7 @@ public class TtsClient : IDisposable
         _boundaryNative = (IntPtr wordPtr, int charOffset, int charLen,
             float start, float end, int estimated, IntPtr _userdata) =>
         {
-            string word = wordPtr == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(wordPtr) ?? "";
+            string word = wordPtr == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(wordPtr) ?? "";
             callback(word, charOffset, charLen, start, end, estimated != 0);
         };
         Native.tts_set_on_boundary(_ctx, _boundaryNative, IntPtr.Zero);
@@ -442,7 +442,7 @@ public class TtsClient : IDisposable
 
         _markNative = (IntPtr namePtr, int charOffset, float start, float end, IntPtr _userdata) =>
         {
-            string name = namePtr == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(namePtr) ?? "";
+            string name = namePtr == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(namePtr) ?? "";
             callback(name, charOffset, start, end);
         };
         Native.tts_set_on_mark(_ctx, _markNative, IntPtr.Zero);
@@ -515,7 +515,7 @@ public class TtsClient : IDisposable
         }
         _errorNative = (IntPtr errorPtr, IntPtr _userdata) =>
         {
-            string msg = errorPtr == IntPtr.Zero ? "unknown error" : Marshal.PtrToStringAnsi(errorPtr) ?? "unknown error";
+            string msg = errorPtr == IntPtr.Zero ? "unknown error" : Marshal.PtrToStringUTF8(errorPtr) ?? "unknown error";
             callback(msg);
         };
         Native.tts_set_on_error(_ctx, _errorNative, IntPtr.Zero);
@@ -550,14 +550,14 @@ public class TtsClient : IDisposable
     {
         if (_ctx == IntPtr.Zero) return null;
         IntPtr ptr = Native.tts_get_last_error(_ctx);
-        return ptr == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(ptr);
+        return ptr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(ptr);
     }
 
     /// <summary>Global last error (used when no context exists, e.g. tts_create).</summary>
     public static string? GetGlobalLastError()
     {
         IntPtr ptr = Native.tts_get_last_error(IntPtr.Zero);
-        return ptr == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(ptr);
+        return ptr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(ptr);
     }
 
     /// <summary>
@@ -936,5 +936,5 @@ public class TtsClient : IDisposable
     }
 
     private static string PtrToUtf8(IntPtr ptr) =>
-        ptr == IntPtr.Zero ? "" : (Marshal.PtrToStringAnsi(ptr) ?? "");
+        ptr == IntPtr.Zero ? "" : (Marshal.PtrToStringUTF8(ptr) ?? "");
 }
