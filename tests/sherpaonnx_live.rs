@@ -459,8 +459,15 @@ fn sherpa_streams_audio_per_sentence_batch() {
     // boundary fires BEFORE the final audio chunk, proving delivery is
     // incremental rather than one end-batched buffer. Additionally, the
     // first audio chunk must arrive before synthesis completes.
+    //
+    // And each boundary must lead the audio it belongs to: it arrives before
+    // the audio covering its start time has been handed over. A caller that
+    // plays inside on_audio, returning only once that audio has been heard
+    // (the SAPI adapter), relies on that; with boundaries reported after the
+    // audio, a one-sentence utterance got all of them at the very end.
     let id = model_id("SHERPA_VITS_MODEL", "piper-en_US-amy-low");
     let engine = engine_for(&id);
+    let sample_rate = catalog_sample_rate(&id);
     let text = "First sentence arrives early. Second sentence synthesises later. Third one closes the stream.";
 
     #[derive(PartialEq, Debug, Clone, Copy)]
@@ -474,11 +481,17 @@ fn sherpa_streams_audio_per_sentence_batch() {
     let t_start = std::time::Instant::now();
     let first_audio_at = std::sync::Arc::new(std::sync::Mutex::new(None::<std::time::Duration>));
     let last_audio_at = std::sync::Arc::new(std::sync::Mutex::new(t_start.elapsed()));
+    // (boundary start time, audio bytes handed over before it)
+    let leads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(f32, usize)>::new()));
+    let audio_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let seq_a = seq.clone();
     let first_a = first_audio_at.clone();
     let last_a = last_audio_at.clone();
     let seq_b = seq.clone();
+    let bytes_b = Arc::clone(&audio_bytes);
+    let leads_b = Arc::clone(&leads);
+    let bytes_a = Arc::clone(&audio_bytes);
     engine
         .speak(
             text,
@@ -486,15 +499,22 @@ fn sherpa_streams_audio_per_sentence_batch() {
             1.0,
             1.0,
             1.0,
-            Some(&mut move |_chunk: &[u8]| {
+            Some(&mut move |chunk: &[u8]| {
                 let mut f = first_a.lock().unwrap();
                 if f.is_none() {
                     *f = Some(t_start.elapsed());
                 }
                 *last_a.lock().unwrap() = t_start.elapsed();
+                bytes_a.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
                 seq_a.lock().unwrap().push(A);
             }),
-            Some(&mut move |_w, _s, _e, _o, _l, _est| seq_b.lock().unwrap().push(B)),
+            Some(&mut move |_w, start, _e, _o, _l, _est| {
+                leads_b
+                    .lock()
+                    .unwrap()
+                    .push((start, bytes_b.load(std::sync::atomic::Ordering::SeqCst)));
+                seq_b.lock().unwrap().push(B);
+            }),
             None,
         )
         .expect("speak");
@@ -511,6 +531,15 @@ fn sherpa_streams_audio_per_sentence_batch() {
         interleaved,
         "no boundary fired before the final audio chunk; seq = {seq:?}"
     );
+    for (start_s, before) in leads.lock().unwrap().iter() {
+        // PCM16 mono: two bytes per sample; times are on the rate-1.0 baseline.
+        #[allow(clippy::cast_precision_loss)]
+        let worth_bytes = start_s * sample_rate as f32 * 2.0;
+        assert!(
+            *before as f32 <= worth_bytes + 0.5,
+            "boundary at {start_s:.3}s arrived after {before} bytes had been handed over; its start time is {worth_bytes:.0} bytes"
+        );
+    }
     let first = first_audio_at.lock().unwrap().expect("audio delivered");
     let last = *last_audio_at.lock().unwrap();
     assert!(
@@ -518,6 +547,37 @@ fn sherpa_streams_audio_per_sentence_batch() {
         "all audio arrived in one batch (first {first:?} == last {last:?})"
     );
     let _ = total;
+}
+
+/// The model's sample rate, as the runtime's catalogue states it.
+fn catalog_sample_rate(model_id: &str) -> u32 {
+    use std::ffi::{c_char, CStr, CString};
+    extern "C" {
+        fn tts_model_info_json(engine_id: *const c_char, model_id: *const c_char) -> *mut c_char;
+        fn tts_free_string(s: *mut c_char);
+    }
+    let engine = CString::new("sherpaonnx").unwrap();
+    let id = CString::new(model_id).unwrap();
+    // SAFETY: both are valid NUL-terminated C strings.
+    let entry = unsafe { tts_model_info_json(engine.as_ptr(), id.as_ptr()) };
+    assert!(!entry.is_null(), "no catalogue entry for {model_id}");
+    // SAFETY: the runtime hands back a NUL-terminated string owned by the caller.
+    let json = unsafe { CStr::from_ptr(entry).to_string_lossy() }.into_owned();
+    // SAFETY: `entry` is the runtime's own pointer, freed once here.
+    unsafe { tts_free_string(entry) };
+    let key = "\"sample_rate\":";
+    let after = json
+        .split_once(key)
+        .unwrap_or_else(|| panic!("no sample_rate in the catalogue entry for {model_id}"))
+        .1;
+    let digits: String = after
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap_or_else(|e| {
+        panic!("sample_rate {digits:?} in the catalogue entry for {model_id}: {e}")
+    })
 }
 
 #[test]

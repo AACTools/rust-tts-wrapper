@@ -6,7 +6,10 @@
 //! with playback (e.g. the VoiceGarden-SPD speech-dispatcher module)
 //! unable to highlight in sync on long utterances. [`EstimateFirer`]
 //! anchors the estimates onto the delivered-audio clock instead: estimate
-//! *i* fires once ≥ its start-time worth of PCM has actually been emitted.
+//! *i* fires as soon as the audio handed over reaches its start time.
+//! Engines report a chunk's boundaries *before* handing over the chunk, so
+//! a caller that blocks inside its audio callback until that audio has
+//! played (the SAPI adapter) still has each one before it sounds.
 
 use crate::engine::estimate_word_boundaries;
 use crate::types::WordBoundary;
@@ -121,8 +124,12 @@ impl EstimateFirer {
         }
     }
 
-    /// Record `samples` newly-emitted PCM16-mono samples and fire every
+    /// Record `samples` newly-produced PCM16-mono samples and fire every
     /// estimate whose (scaled) start time has been reached.
+    ///
+    /// Call this *before* handing that audio over, so that a caller which
+    /// blocks inside its audio callback receives each boundary before the
+    /// audio it belongs to has played.
     pub fn on_samples(
         &mut self,
         samples: u64,

@@ -933,6 +933,16 @@ impl SherpaOnnxEngine {
         // rate-1.0 baseline (existing callers, e.g. VoiceGarden-SPD and the
         // SAPI adapter, compensate for rate themselves).
         //
+        // Each batch's estimates fire before its audio is handed over. A
+        // caller that plays inside `on_audio`, returning only once that audio
+        // has been heard (the SAPI adapter does: SAPI holds each write until
+        // playback), then has every boundary before its audio sounds. Firing
+        // them after the audio put each batch's boundaries behind their own
+        // audio for such a caller, and a one-sentence utterance got all of
+        // them at the very end. Callers that queue audio and time marks by
+        // the reported seconds are unaffected: the callbacks still arrive
+        // back to back.
+        //
         // The generate callback must be `'static`, so it cannot capture the
         // method-lifetime `on_audio`/`on_boundary` borrows directly. The C++
         // runtime invokes the callback synchronously on this same thread
@@ -995,16 +1005,9 @@ impl SherpaOnnxEngine {
                 }
                 let processed = apply_volume_and_pitch(batch, volume_factor, pitch_factor);
                 let pcm = samples_to_le_bytes(&processed);
-                STREAM_AUDIO_CB.with(|c| {
-                    if let Some(ptr) = *c.borrow() {
-                        // SAFETY (stash): see the thread-local docs.
-                        // Keep the documented 8 KB callback delivery shape.
-                        for chunk in pcm.chunks(STREAMING_CHUNK_SIZE) {
-                            unsafe { (*ptr)(chunk) };
-                        }
-                        delivered_for_cb.store(true, Ordering::Relaxed);
-                    }
-                });
+                // Boundaries first, then the audio they belong to (see the
+                // comment above). The firer only needs the batch's sample
+                // count, which is known before any audio is handed over.
                 if let Some(f) = firer_for_cb.as_ref() {
                     if let Ok(mut guard) = f.lock() {
                         guard.on_samples(batch.len() as u64, Some(sample_rate_out), &mut |ev| {
@@ -1026,6 +1029,16 @@ impl SherpaOnnxEngine {
                         });
                     }
                 }
+                STREAM_AUDIO_CB.with(|c| {
+                    if let Some(ptr) = *c.borrow() {
+                        // SAFETY (stash): see the thread-local docs.
+                        // Keep the documented 8 KB callback delivery shape.
+                        for chunk in pcm.chunks(STREAMING_CHUNK_SIZE) {
+                            unsafe { (*ptr)(chunk) };
+                        }
+                        delivered_for_cb.store(true, Ordering::Relaxed);
+                    }
+                });
                 !CANCEL_REQUESTED.load(Ordering::SeqCst)
             };
             let result =

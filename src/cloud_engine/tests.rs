@@ -158,6 +158,99 @@ pub(crate) fn estimated_boundaries_interleave_with_audio_events() {
     );
 }
 
+/// One recorded callback: an audio chunk (`n` bytes), or a boundary (its start
+/// time, and how many audio bytes had been handed over before it).
+type Recorded = Result<usize, (f32, usize)>;
+
+/// Every boundary must arrive before the audio that reaches its start time,
+/// and with that chunk: not after it, and not before the audio gets there.
+#[allow(clippy::cast_precision_loss)] // byte counts against seconds of audio
+fn assert_boundaries_lead_their_audio(seq: &[Recorded], rate: u32) {
+    for (i, event) in seq.iter().enumerate() {
+        let Err((start_s, before)) = event else {
+            continue;
+        };
+        // PCM16 mono: two bytes per sample.
+        let worth_bytes = start_s * rate as f32 * 2.0;
+        assert!(
+            *before as f32 <= worth_bytes + 0.5,
+            "boundary at {start_s:.3}s arrived after {before} bytes had been handed over; its start time is {worth_bytes:.0} bytes"
+        );
+        let next_chunk = seq[i + 1..].iter().find_map(|e| e.as_ref().ok().copied());
+        if let Some(n) = next_chunk {
+            assert!(
+                (*before + n) as f32 >= worth_bytes - 0.5,
+                "boundary at {start_s:.3}s fired early: only {before} bytes handed over and the next chunk is {n}; its start time is {worth_bytes:.0} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn decoded_stream_reports_each_boundary_before_its_audio() {
+    // A caller that plays inside on_audio, returning only once the chunk has
+    // been heard (the SAPI adapter does), must have each boundary before the
+    // chunk that contains it. This path used to hand the chunk over first,
+    // and to count its bytes as samples, which made every estimate fire at
+    // half its start time. Either fault fails this.
+    let mp3 = make_silent_mp3(80); // ≈ 2.1 s of audio at 44.1 kHz
+    let plan = EstimatePlan::build("one two three four five six seven");
+    let expected = plan.len();
+    assert!(expected >= 4, "the check needs several words");
+
+    let reader = DribbleReader {
+        data: mp3,
+        pos: 0,
+        piece: 97,
+    };
+    let mut audio_so_far = 0usize;
+    let mut seq: Vec<Recorded> = Vec::new();
+    let (total, rate) = stream_body_to_on_audio(reader, false, 24_000, Some(plan), &mut |ev| {
+        seq.push(match ev {
+            StreamEvt::Audio(chunk) => {
+                audio_so_far += chunk.len();
+                Ok(chunk.len())
+            }
+            StreamEvt::Boundary(_, start, ..) => Err((start, audio_so_far)),
+        });
+    })
+    .expect("stream");
+    assert_eq!(audio_so_far, total);
+    assert_eq!(seq.iter().filter(|e| e.is_err()).count(), expected);
+    assert_boundaries_lead_their_audio(&seq, rate.expect("decoded rate"));
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn pcm_stream_reports_each_boundary_before_its_audio() {
+    // The raw-PCM path (Azure, Cartesia, Qwen), same rule.
+    const RATE: u32 = 24_000;
+    let pcm = vec![0u8; 2 * RATE as usize * 2]; // 2 s of silence
+    let plan = EstimatePlan::build("one two three four five six seven");
+    let expected = plan.len();
+    let reader = DribbleReader {
+        data: pcm,
+        pos: 0,
+        piece: 4096,
+    };
+    let mut audio_so_far = 0usize;
+    let mut seq: Vec<Recorded> = Vec::new();
+    let (total, rate) = stream_body_to_on_audio(reader, true, RATE, Some(plan), &mut |ev| {
+        seq.push(match ev {
+            StreamEvt::Audio(chunk) => {
+                audio_so_far += chunk.len();
+                Ok(chunk.len())
+            }
+            StreamEvt::Boundary(_, start, ..) => Err((start, audio_so_far)),
+        });
+    })
+    .expect("stream");
+    assert_eq!(audio_so_far, total);
+    assert_eq!(seq.iter().filter(|e| e.is_err()).count(), expected);
+    assert_boundaries_lead_their_audio(&seq, rate.expect("rate"));
+}
+
 #[test]
 pub(crate) fn estimate_plan_strips_ssml_before_estimating() {
     let plain = EstimatePlan::build("hello world");
