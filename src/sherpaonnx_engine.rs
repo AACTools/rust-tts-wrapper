@@ -47,6 +47,53 @@ thread_local! {
 /// instead of one giant buffer.
 const STREAMING_CHUNK_SIZE: usize = 8 * 1024;
 
+/// How many batches sherpa-onnx will deliver, from the `progress` it
+/// reports with batch `index` (counted from 0): it passes
+/// `(batches done) / (number of batches)`. `None` when `progress` does not
+/// fit that shape.
+fn batches_from_progress(index: usize, progress: f32) -> Option<usize> {
+    if !(progress > 0.0 && progress <= 1.0) {
+        return None;
+    }
+    // A batch index is far inside f64's mantissa.
+    #[allow(clippy::cast_precision_loss)]
+    let done = (index + 1) as f64;
+    let total = (done / f64::from(progress)).round();
+    if total < 1.0 || (total * f64::from(progress) - done).abs() > 0.01 {
+        return None;
+    }
+    Some(total as usize)
+}
+
+/// One past the last sample of `samples` that carries speech, looking back
+/// from the end over at most three seconds of audio. A sentence batch
+/// usually ends in a pause, about which the word estimates say nothing;
+/// when the pause is longer than that, the speech is taken to end where
+/// the look-back starts.
+fn speech_end_sample(samples: &[f32], sample_rate: u32) -> u64 {
+    let peak = samples
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    let threshold = (peak * 0.05).max(0.005);
+    let look_from = samples.len().saturating_sub(sample_rate as usize * 3);
+    let last_loud = samples[look_from..]
+        .iter()
+        .rposition(|sample| sample.abs() >= threshold);
+    match last_loud {
+        Some(offset) => (look_from + offset + 1) as u64,
+        None => look_from as u64,
+    }
+}
+
+/// Map a position counted in a batch's own samples onto the samples handed
+/// over after volume and pitch were applied, which may have changed their
+/// number. Consecutive positions map to consecutive delivered ranges, so
+/// cutting a batch at such positions hands every delivered sample over
+/// exactly once, in order.
+fn delivered_sample(position: u64, batch_samples: u64, out_samples: u64) -> usize {
+    (position * out_samples / batch_samples) as usize
+}
+
 /// Maps a 2-letter ISO 639-1 code to its 3-letter ISO 639-3 equivalent for the
 /// languages covered by the Sherpa-ONNX model registry. Falls back to the
 /// input when no mapping is known.
@@ -867,6 +914,11 @@ impl SherpaOnnxEngine {
         // Zipvoice / pocket are zero-shot cloning models: instead of a preset
         // speaker they need a reference clip (and, for zipvoice, its exact
         // transcript) delivered through GenerationConfig.
+        //
+        // On the codepoints path the wrapper's own front-end decided the
+        // sentences, so the number of batches sherpa will deliver is known
+        // before it reports one (each sentence is a batch).
+        let sentence_batches = phoneme_codepoints.as_ref().map(Vec::len);
         let gen_config = if model_info.model_type == "supertonic" {
             let (sid, lang) = parse_supertonic_voice(voice);
             let mut extra = HashMap::new();
@@ -927,21 +979,32 @@ impl SherpaOnnxEngine {
         // Volume/pitch are applied per batch (batches are sentence-aligned,
         // so per-batch resampling for pitch doesn't seam mid-speech).
         //
-        // Word-boundary estimates (150-wpm baseline) fire progressively,
-        // anchored to delivered samples and scaled by 1/speed so they track
-        // the audio actually emitted; the reported times stay on the
-        // rate-1.0 baseline (existing callers, e.g. VoiceGarden-SPD and the
-        // SAPI adapter, compensate for rate themselves).
+        // Word events go out in step with each batch. A batch is a whole
+        // sentence, generated before any of it is handed over, so its real
+        // length is known: the sentence's word estimates (150-wpm baseline,
+        // syllable-weighted) are laid over its speech, and audio and events
+        // alternate — the audio up to a word, then the word, and so on. A
+        // caller that plays inside `on_audio`, returning only once that
+        // audio has been heard (the SAPI adapter: SAPI raises an engine's
+        // event when the engine hands it over), then gets one word at a
+        // time, at the word's position.
         //
-        // Each batch's estimates fire before its audio is handed over. A
-        // caller that plays inside `on_audio`, returning only once that audio
-        // has been heard (the SAPI adapter does: SAPI holds each write until
-        // playback), then has every boundary before its audio sounds. Firing
-        // them after the audio put each batch's boundaries behind their own
-        // audio for such a caller, and a one-sentence utterance got all of
-        // them at the very end. Callers that queue audio and time marks by
-        // the reported seconds are unaffected: the callbacks still arrive
-        // back to back.
+        // Before this a batch's events were handed over together, either
+        // after its audio (up to 1.18.0) or all ahead of it (1.18.1), which
+        // such a caller saw as every word of the sentence at one moment.
+        // Fitting the estimates to the generated audio also stops them
+        // drifting against a voice faster or slower than 150 wpm. The
+        // reported times stay on the rate-1.0 baseline (existing callers,
+        // e.g. VoiceGarden-SPD, compensate for rate themselves); callers
+        // that queue audio and time marks by them only see better times.
+        //
+        // The fit needs to know which words are in which batch. On the
+        // codepoints path the wrapper's own front-end split the text into
+        // the very sentences sherpa synthesises one per batch, and
+        // sherpa's progress value confirms the count. When the count does
+        // not match (a model whose front-end sherpa runs itself), the
+        // estimates keep their times and fire where those fall in each
+        // batch.
         //
         // The generate callback must be `'static`, so it cannot capture the
         // method-lifetime `on_audio`/`on_boundary` borrows directly. The C++
@@ -993,10 +1056,11 @@ impl SherpaOnnxEngine {
             // the remainder after generation ends.
             let firer = plan.map(|p| Arc::new(Mutex::new(EstimateFirer::new(p, time_scale))));
             let firer_for_cb = firer.clone();
+            let batch_index_for_cb = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
             let delivered = Arc::new(AtomicBool::new(false));
             let delivered_for_cb = Arc::clone(&delivered);
-            let deliver_batch = move |batch: &[f32], _progress: f32| -> bool {
+            let deliver_batch = move |batch: &[f32], progress: f32| -> bool {
                 if CANCEL_REQUESTED.load(Ordering::SeqCst) {
                     return false;
                 }
@@ -1005,40 +1069,70 @@ impl SherpaOnnxEngine {
                 }
                 let processed = apply_volume_and_pitch(batch, volume_factor, pitch_factor);
                 let pcm = samples_to_le_bytes(&processed);
-                // Boundaries first, then the audio they belong to (see the
-                // comment above). The firer only needs the batch's sample
-                // count, which is known before any audio is handed over.
+                // Word positions are counted in the batch's own samples.
+                // Pitch resampling changes their number on the way out.
+                let batch_samples = batch.len() as u64;
+                let out_samples = processed.len() as u64;
+                let mut hand_over = |from: u64, to: u64| {
+                    let first = delivered_sample(from, batch_samples, out_samples);
+                    let last = delivered_sample(to, batch_samples, out_samples);
+                    if first >= last {
+                        return;
+                    }
+                    STREAM_AUDIO_CB.with(|c| {
+                        if let Some(ptr) = *c.borrow() {
+                            // SAFETY (stash): see the thread-local docs.
+                            // Keep the documented 8 KB callback delivery shape.
+                            for chunk in pcm[first * 2..last * 2].chunks(STREAMING_CHUNK_SIZE) {
+                                unsafe { (*ptr)(chunk) };
+                            }
+                            delivered_for_cb.store(true, Ordering::Relaxed);
+                        }
+                    });
+                };
+                // Audio and word events in step (see the comment above).
+                // Without a firer, or if it cannot be locked, the audio
+                // still goes out, in one piece.
+                let mut stepped = false;
                 if let Some(f) = firer_for_cb.as_ref() {
-                    if let Ok(mut guard) = f.lock() {
-                        guard.on_samples(batch.len() as u64, Some(sample_rate_out), &mut |ev| {
-                            STREAM_BOUNDARY_CB.with(|c| {
-                                if let Some(ptr) = *c.borrow() {
-                                    // SAFETY (stash): see above.
-                                    unsafe {
-                                        (*ptr)(
-                                            &ev.word,
-                                            ev.start_s,
-                                            ev.end_s,
-                                            ev.char_offset,
-                                            ev.char_len,
-                                            true, // wpm estimates
-                                        );
+                    if let Ok(mut firer) = f.lock() {
+                        let index = batch_index_for_cb.fetch_add(1, Ordering::SeqCst);
+                        let speech = speech_end_sample(batch, sample_rate_out);
+                        let planned = firer.plan_batch(
+                            index,
+                            batches_from_progress(index, progress).or(sentence_batches),
+                            batch_samples,
+                            speech,
+                            Some(sample_rate_out),
+                        );
+                        firer.deliver(
+                            &planned,
+                            batch_samples,
+                            &mut |ev| {
+                                STREAM_BOUNDARY_CB.with(|c| {
+                                    if let Some(ptr) = *c.borrow() {
+                                        // SAFETY (stash): see above.
+                                        unsafe {
+                                            (*ptr)(
+                                                &ev.word,
+                                                ev.start_s,
+                                                ev.end_s,
+                                                ev.char_offset,
+                                                ev.char_len,
+                                                true, // wpm estimates
+                                            );
+                                        }
                                     }
-                                }
-                            });
-                        });
+                                });
+                            },
+                            &mut hand_over,
+                        );
+                        stepped = true;
                     }
                 }
-                STREAM_AUDIO_CB.with(|c| {
-                    if let Some(ptr) = *c.borrow() {
-                        // SAFETY (stash): see the thread-local docs.
-                        // Keep the documented 8 KB callback delivery shape.
-                        for chunk in pcm.chunks(STREAMING_CHUNK_SIZE) {
-                            unsafe { (*ptr)(chunk) };
-                        }
-                        delivered_for_cb.store(true, Ordering::Relaxed);
-                    }
-                });
+                if !stepped {
+                    hand_over(0, batch_samples);
+                }
                 !CANCEL_REQUESTED.load(Ordering::SeqCst)
             };
             let result =
@@ -2430,6 +2524,76 @@ fn build_vits_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_count_comes_from_sherpas_progress() {
+        // sherpa-onnx passes (batches done) / (number of batches).
+        assert_eq!(batches_from_progress(0, 1.0), Some(1));
+        assert_eq!(batches_from_progress(0, 0.5), Some(2));
+        assert_eq!(batches_from_progress(1, 1.0), Some(2));
+        assert_eq!(batches_from_progress(0, 1.0 / 3.0), Some(3));
+        assert_eq!(batches_from_progress(2, 1.0), Some(3));
+        assert_eq!(batches_from_progress(1, 0.5), Some(4), "batch 2 of 4");
+        assert_eq!(batches_from_progress(0, 0.0), None, "nothing reported");
+        assert_eq!(batches_from_progress(0, 1.5), None);
+        assert_eq!(
+            batches_from_progress(1, 0.75),
+            None,
+            "not a whole number of batches"
+        );
+    }
+
+    #[test]
+    fn speech_ends_before_a_trailing_pause() {
+        let rate = 1000;
+        let mut samples = vec![0.5_f32; 400];
+        samples.extend(vec![0.0; 150]);
+        assert_eq!(speech_end_sample(&samples, rate), 400);
+        // A pause longer than the three-second look-back: the speech is
+        // taken to end where the look-back starts.
+        let mut long = vec![0.5_f32; 100];
+        long.extend(vec![0.0; 5000]);
+        assert_eq!(speech_end_sample(&long, rate), 2100);
+        assert_eq!(speech_end_sample(&[0.0; 100], rate), 0, "silence only");
+        assert_eq!(speech_end_sample(&[0.5; 10], rate), 10, "no pause");
+        // The threshold follows the signal: a quiet sentence still ends
+        // where its last sound does.
+        let mut quiet = vec![0.02_f32; 300];
+        quiet.extend(vec![0.0; 100]);
+        assert_eq!(speech_end_sample(&quiet, rate), 300);
+    }
+
+    #[test]
+    fn cut_positions_map_onto_the_delivered_samples_without_gaps() {
+        // Unchanged, stretched (pitch up) and squeezed (pitch down) audio.
+        for (batch, out) in [(1000_u64, 1000_u64), (1000, 1500), (1000, 743), (997, 1)] {
+            let cuts = [0_u64, 1, 3, 250, 600, batch];
+            let pieces: Vec<(usize, usize)> = cuts
+                .windows(2)
+                .map(|pair| {
+                    (
+                        delivered_sample(pair[0], batch, out),
+                        delivered_sample(pair[1], batch, out),
+                    )
+                })
+                .collect();
+            for pair in pieces.windows(2) {
+                assert_eq!(
+                    pair[0].1, pair[1].0,
+                    "pieces join up (batch {batch}, out {out})"
+                );
+            }
+            assert_eq!(pieces[0].0, 0);
+            assert_eq!(
+                pieces[pieces.len() - 1].1,
+                out as usize,
+                "every delivered sample is handed over (batch {batch}, out {out})"
+            );
+            for (from, to) in pieces {
+                assert!(from <= to);
+            }
+        }
+    }
 
     /// #139: the delete-on-drop guard removes the temp WAV even when
     /// playback is killed mid-flight (spoken audio never outlives the

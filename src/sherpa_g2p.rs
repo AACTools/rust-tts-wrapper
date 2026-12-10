@@ -1719,34 +1719,14 @@ fn reattach_punct(original: &str, expanded_core: &str) -> String {
 /// and chunks with no alphanumeric character ("...", the newline
 /// after a `?`) are skipped — with `max_num_sentences=1` each would
 /// otherwise trigger a separate generate call for a lone pause token.
+///
+/// The rule lives in [`crate::engine::sentence_spans`] so that the
+/// word-boundary estimates see the same sentences as the batches.
 fn split_sentences(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut prev: Option<char> = None;
-    let mut it = text.chars().peekable();
-    while let Some(ch) = it.next() {
-        let next = it.peek().copied();
-        let between_digits =
-            prev.is_some_and(|p| p.is_ascii_digit()) && next.is_some_and(|n| n.is_ascii_digit());
-        let is_delim = match ch {
-            '.' if between_digits => false,
-            '.' | '!' | '?' | ';' | ':' | '\n' | '\r' => true,
-            _ => false,
-        };
-        cur.push(ch);
-        if is_delim {
-            if cur.chars().any(char::is_alphanumeric) {
-                out.push(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
-        }
-        prev = Some(ch);
-    }
-    if cur.chars().any(char::is_alphanumeric) {
-        out.push(cur);
-    }
-    out
+    crate::engine::sentence_spans(text)
+        .into_iter()
+        .map(|(start, end)| text[start..end].to_string())
+        .collect()
 }
 
 /// Minimal German digit normalizer. Handles:

@@ -43,6 +43,27 @@ rate for cloud and Sherpa-ONNX engines. Free it with `tts_free_bytes`.
 ID. Free the returned string with `tts_free_string`. A build without Sherpa-ONNX
 returns null and sets the global `EngineNotAvailable` error.
 
+## Word events
+
+A word is reported before the audio it belongs to is handed over. A host
+that plays inside its audio callback, returning only once that audio has
+been heard, therefore gets one word at a time, at the word's position.
+
+- A streaming engine reports each chunk's words just before the chunk.
+- An engine that synthesises a whole sentence before any of it exists
+  (Sherpa-ONNX) lays the sentence's words over the audio it generated
+  and hands over audio and words alternately: the audio up to a word,
+  then the word, and so on. Until 1.18.1 such an engine handed a
+  sentence's words over together, after its audio or all ahead of it,
+  and a host as above saw every word of the sentence at one moment.
+
+Words reported as `estimated` are not measured: their order and relative
+spacing are inferred from the text (word length, 150 words per minute).
+For a sentence synthesised whole they are then fitted to the audio that
+was generated, so they do not drift against a voice faster or slower
+than that. Their times are seconds at rate 1.0, as before: a host
+speaking at rate `r` scales them.
+
 ## Error codes (GH #69)
 
 `tts_get_last_error_code` returns a stable, append-only u32
