@@ -455,20 +455,21 @@ fn vits_piper_volume_changes_amplitude() {
 fn sherpa_streams_audio_per_sentence_batch() {
     // The generate progress callback delivers each sentence batch as it is
     // synthesised (max_num_sentences=1). With on_audio + on_boundary set,
-    // boundary events must interleave with audio chunks — i.e. at least one
-    // boundary fires BEFORE the final audio chunk, proving delivery is
-    // incremental rather than one end-batched buffer. Additionally, the
-    // first audio chunk must arrive before synthesis completes.
+    // the first audio chunk must arrive before synthesis completes.
     //
-    // And each boundary must lead the audio it belongs to: it arrives before
-    // the audio covering its start time has been handed over. A caller that
-    // plays inside on_audio, returning only once that audio has been heard
-    // (the SAPI adapter), relies on that; with boundaries reported after the
-    // audio, a one-sentence utterance got all of them at the very end.
+    // And word events go out in step with the audio. A batch is a whole
+    // sentence, so its words are laid over it and handed over alternately
+    // with the audio: a caller that plays inside on_audio, returning only
+    // once that audio has been heard (the SAPI adapter), gets one word at
+    // a time, at the word's position. Before this the events of a batch
+    // were handed over together — after its audio up to 1.18.0, all ahead
+    // of it in 1.18.1 — which such a caller saw as every word of the
+    // sentence at one moment, with the last ones after the audio.
     let id = model_id("SHERPA_VITS_MODEL", "piper-en_US-amy-low");
     let engine = engine_for(&id);
     let sample_rate = catalog_sample_rate(&id);
     let text = "First sentence arrives early. Second sentence synthesises later. Third one closes the stream.";
+    let sentences = rust_tts_wrapper::engine::sentence_spans(text).len();
 
     #[derive(PartialEq, Debug, Clone, Copy)]
     enum Ev {
@@ -520,33 +521,63 @@ fn sherpa_streams_audio_per_sentence_batch() {
         .expect("speak");
 
     let seq = seq.lock().unwrap().clone();
-    let total = t_start.elapsed();
+    let leads = leads.lock().unwrap().clone();
+    let total_bytes = audio_bytes.load(std::sync::atomic::Ordering::SeqCst);
+    let words: Vec<&str> = text.split_whitespace().collect();
     assert!(seq.contains(&A), "no audio delivered");
     assert!(seq.contains(&B), "no boundaries delivered");
-    let interleaved = seq
-        .iter()
-        .enumerate()
-        .any(|(i, e)| *e == B && seq[i + 1..].contains(&A));
-    assert!(
-        interleaved,
-        "no boundary fired before the final audio chunk; seq = {seq:?}"
-    );
-    for (start_s, before) in leads.lock().unwrap().iter() {
-        // PCM16 mono: two bytes per sample; times are on the rate-1.0 baseline.
+    assert_eq!(leads.len(), words.len(), "one boundary per word");
+
+    // Each boundary leads the audio it belongs to: it arrives before the
+    // audio covering its start time has been handed over.
+    for (start_s, before) in &leads {
+        // PCM16 mono: two bytes per sample; times are on the rate-1.0
+        // baseline. A position is rounded to the nearest sample.
         #[allow(clippy::cast_precision_loss)]
         let worth_bytes = start_s * sample_rate as f32 * 2.0;
         assert!(
-            *before as f32 <= worth_bytes + 0.5,
+            *before as f32 <= worth_bytes + 2.0,
             "boundary at {start_s:.3}s arrived after {before} bytes had been handed over; its start time is {worth_bytes:.0} bytes"
         );
     }
+
+    // One word at a time for a caller that plays inside on_audio: the
+    // first word before any audio, audio between one word and the next,
+    // and the last word before the final audio. (Estimates that ran past
+    // the audio may share a position, at most once per sentence.)
+    let before_each: Vec<usize> = leads.iter().map(|(_, before)| *before).collect();
+    assert_eq!(
+        leads[0].1, 0,
+        "audio went out before the first word; seq = {seq:?}"
+    );
+    assert_eq!(
+        seq[seq.len() - 1],
+        A,
+        "a boundary arrived after the last audio; seq = {seq:?}"
+    );
+    let separated = leads
+        .windows(2)
+        .filter(|pair| pair[1].1 > pair[0].1)
+        .count();
+    assert!(
+        separated >= leads.len() - 1 - sentences,
+        "{separated} of {} boundaries have audio before the next one; seq = {seq:?}, bytes before each: {before_each:?}",
+        leads.len() - 1
+    );
+    // ... and spread over the utterance, not bunched at its start: the
+    // last word's event arrives after at least half of the audio.
+    let (last_start, last_before) = leads[leads.len() - 1];
+    assert!(
+        last_before * 2 >= total_bytes,
+        "the last boundary (at {last_start:.3}s) arrived after only {last_before} of {total_bytes} bytes; seq = {seq:?}, bytes before each: {before_each:?}"
+    );
+
     let first = first_audio_at.lock().unwrap().expect("audio delivered");
     let last = *last_audio_at.lock().unwrap();
     assert!(
         first < last,
         "all audio arrived in one batch (first {first:?} == last {last:?})"
     );
-    let _ = total;
 }
 
 /// The model's sample rate, as the runtime's catalogue states it.

@@ -553,6 +553,47 @@ fn ends_sentence(word: &str) -> bool {
         || trimmed.ends_with('…')
 }
 
+/// Byte spans of the sentences in `text`: the unit sherpa-onnx synthesises
+/// in one batch (the wrapper sets its `max_num_sentences` to 1).
+///
+/// A sentence ends at `. ! ? ; :` or a line break. A `.` between two digits
+/// is a decimal or thousands separator, not an end ("1.5", "3.500"), and a
+/// span with no letter or digit in it is dropped ("...", a blank line). The
+/// synthesising front-end and the word-boundary estimates both use this, so
+/// the words of a span are the words of a batch.
+#[must_use]
+pub fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut has_word_char = false;
+    let mut prev: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        let next = chars.peek().map(|&(_, c)| c);
+        let between_digits =
+            prev.is_some_and(|p| p.is_ascii_digit()) && next.is_some_and(|n| n.is_ascii_digit());
+        let is_end = match ch {
+            '.' if between_digits => false,
+            '.' | '!' | '?' | ';' | ':' | '\n' | '\r' => true,
+            _ => false,
+        };
+        let end = i + ch.len_utf8();
+        has_word_char |= ch.is_alphanumeric();
+        if is_end {
+            if has_word_char {
+                spans.push((start, end));
+            }
+            start = end;
+            has_word_char = false;
+        }
+        prev = Some(ch);
+    }
+    if has_word_char {
+        spans.push((start, text.len()));
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -591,6 +632,27 @@ mod tests {
         for w in b.windows(2) {
             assert_eq!(w[1].offset, w[0].offset + w[0].duration);
         }
+    }
+
+    #[test]
+    fn sentence_spans_end_at_terminal_punctuation_and_line_breaks() {
+        assert_eq!(
+            sentence_spans("One. Two words here!"),
+            vec![(0, 4), (4, 20)]
+        );
+        assert_eq!(
+            sentence_spans("First line\nsecond: third; fourth"),
+            vec![(0, 11), (11, 18), (18, 25), (25, 32)]
+        );
+    }
+
+    #[test]
+    fn sentence_spans_keep_numbers_whole_and_drop_punctuation_only_chunks() {
+        assert_eq!(sentence_spans("It costs 1.5 coins."), vec![(0, 19)]);
+        assert_eq!(sentence_spans("Wait ... what?"), vec![(0, 6), (8, 14)]);
+        assert_eq!(sentence_spans("Hi.\n\n---\n\nBye."), vec![(0, 3), (10, 14)]);
+        assert_eq!(sentence_spans("... ---\n"), vec![]);
+        assert_eq!(sentence_spans(""), vec![]);
     }
 
     use super::*;
