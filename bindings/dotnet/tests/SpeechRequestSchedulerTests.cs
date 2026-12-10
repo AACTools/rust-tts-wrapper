@@ -36,6 +36,10 @@ public sealed class SpeechRequestSchedulerTests : IDisposable
             // A new utterance starts fresh: stop requests target the
             // in-flight synthesis only (mirrors real engines).
             StopRequested = false;
+            // An utterance's length is fixed when it starts, as with a real
+            // engine: shortening SpeakMillis for a LATER request must not
+            // change one that is already speaking.
+            int speakMillis = SpeakMillis;
             lock (Spoken) Spoken.Add(text);
             Speaking.Set();
             try
@@ -47,9 +51,9 @@ public sealed class SpeechRequestSchedulerTests : IDisposable
                 {
                     if (StopRequested) return;
                     _handler?.Invoke(w, -1, -1, 0.1f, 0.2f, true);
-                    PollUnstopped(Math.Max(1, SpeakMillis / Words.Length / 2));
+                    PollUnstopped(Math.Max(1, speakMillis / Words.Length / 2));
                 }
-                PollUnstopped(SpeakMillis);
+                PollUnstopped(speakMillis);
             }
             finally
             {
@@ -141,9 +145,11 @@ public sealed class SpeechRequestSchedulerTests : IDisposable
         var old = scheduler.SubmitAsync("old", null, null, null, CancellationToken.None);
         Assert.True(_backend.Speaking.Wait(5000), "first request must start speaking");
 
-        // Stop unwinds the fake quickly; set the fast duration BEFORE
-        // the replacement starts so the test isn't timing-coupled.
-        _backend.StopRequested = true; // first unwinds via Replace's stop
+        // The replacement must finish on its own, so it gets a short
+        // duration. The fake fixes an utterance's length when it starts, so
+        // "old" keeps speaking until the Replace stops it. Nothing may stop
+        // it by hand here: it could then finish before the Replace arrived
+        // and complete instead of being superseded.
         _backend.SpeakMillis = 20;
 
         var replacement = scheduler.SubmitAsync(

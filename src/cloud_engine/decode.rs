@@ -438,10 +438,17 @@ pub(crate) enum StreamEvt<'x> {
 }
 
 /// When `plan` is given, estimated word boundaries fire **progressively**
-/// — estimate *i* fires once ≥ its start-time worth of audio has been
-/// emitted — instead of all at once after the response completes, so
-/// callers interleaving marks with playback (e.g. the VoiceGarden-SPD
-/// speech-dispatcher module) can report them in sync.
+/// — estimate *i* fires once the audio handed over reaches its start time —
+/// instead of all at once after the response completes, so callers that time
+/// marks against playback (the VoiceGarden-SPD module, the SAPI adapter) can
+/// report them in sync.
+///
+/// For each chunk, the estimates that the chunk reaches are reported
+/// **before** the chunk itself. A caller that plays inside its audio callback,
+/// and so returns only once that chunk has been heard, has each boundary in
+/// hand before its audio sounds. Reporting afterwards put every boundary of a
+/// chunk behind its own audio for such callers, and a one-chunk utterance got
+/// all of its boundaries at the very end.
 #[cfg(feature = "cloud")]
 #[allow(clippy::too_many_lines)]
 pub(crate) fn stream_body_to_on_audio(
@@ -463,8 +470,6 @@ pub(crate) fn stream_body_to_on_audio(
             if n == 0 {
                 break;
             }
-            on_event(StreamEvt::Audio(&buf[..n]));
-            total += n;
             if let Some(f) = firer.as_mut() {
                 // PCM16 mono: 2 bytes per sample.
                 f.on_samples((n / 2) as u64, Some(pcm_rate), &mut |ev| {
@@ -477,6 +482,8 @@ pub(crate) fn stream_body_to_on_audio(
                     ));
                 });
             }
+            on_event(StreamEvt::Audio(&buf[..n]));
+            total += n;
         }
         if let Some(f) = firer.as_mut() {
             f.flush(&mut |ev| {
@@ -520,11 +527,11 @@ pub(crate) fn stream_body_to_on_audio(
                 if chunk.is_empty() {
                     continue;
                 }
-                on_event(StreamEvt::Audio(&chunk));
-                total += chunk.len();
                 if let Some(f) = firer.as_mut() {
-                    // Decoded PCM16 mono: one i16 per sample.
-                    f.on_samples(chunk.len() as u64, dec.sample_rate(), &mut |ev| {
+                    // Decoded PCM16 mono: one i16, so 2 bytes, per sample.
+                    // (This passed the byte count as samples until 1.18.1,
+                    // which made every estimate fire at half its start time.)
+                    f.on_samples((chunk.len() / 2) as u64, dec.sample_rate(), &mut |ev| {
                         on_event(StreamEvt::Boundary(
                             &ev.word,
                             ev.start_s,
@@ -534,6 +541,8 @@ pub(crate) fn stream_body_to_on_audio(
                         ));
                     });
                 }
+                on_event(StreamEvt::Audio(&chunk));
+                total += chunk.len();
             }
             Ok(None) => break,
             Err(e) => {
