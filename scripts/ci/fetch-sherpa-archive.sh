@@ -43,5 +43,12 @@ fi
 rm -f "$out/$archive"
 curl --fail --silent --show-error --location --retry 3 \
   "$base_url/$archive" -o "$out/$archive"
-(cd "$out" && printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c)
-echo "$out"
+# Only the directory may reach stdout: the caller captures it. The check
+# itself is silent, and a mismatch is reported on stderr.
+if (cd "$out" && printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c --status); then
+  echo "$out"
+else
+  echo "fetch-sherpa-archive.sh: '$archive' does not match its pinned SHA-256" >&2
+  rm -f "$out/$archive"
+  exit 1
+fi
