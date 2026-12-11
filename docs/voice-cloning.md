@@ -7,12 +7,13 @@ Hosts that link the shipped library (rather than embedding the crate)
 use the C ABI — `tts_cloning_engines`, `tts_clone_consent_spec`,
 `tts_clone_voice`, `tts_poll_clone`, `tts_delete_clone` — JSON in/out,
 results freed with `tts_free_string`, failures as `{"error": …}`. The
-.NET bindings wrap these as `VoiceCloner` (`CloningEngines`,
-`GetConsentSpec`, `CloneVoice`, `PollClone`, `DeleteClone`). Builds
-without the feature still export the symbols and answer with a
-not-compiled-in error. Request shape: `{name, source (audio file or
-Personal Voice zip), language?, transcript?, consentFile?,
-consentMetadata?}`; outcomes are `{"handle": {...}}` or
+.NET, Python, Node, and Swift bindings each wrap these in a typed
+`VoiceCloner` surface (`cloningEngines` / `consentSpec` / `cloneVoice` /
+`pollClone` / `deleteClone`, following each language's naming
+conventions). Builds without the feature still export the symbols and
+answer with a not-compiled-in error. Request shape: `{name, source
+(audio file or Personal Voice zip), language?, transcript?,
+consentFile?, consentMetadata?}`; outcomes are `{"handle": {...}}` or
 `{"jobId": "..."}` for async engines.
 
 ```rust

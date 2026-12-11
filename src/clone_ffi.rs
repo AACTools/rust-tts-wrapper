@@ -256,8 +256,18 @@ mod imp {
         request: &CloneVoiceRequest,
         consent: Option<(&str, &str)>,
     ) -> Result<VoiceIdentity, String> {
-        let name = request.name.clone().ok_or("Enter a voice name.")?;
-        let source = request.source.clone().ok_or("Choose a voice recording.")?;
+        let name = request
+            .name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .ok_or("Enter a voice name.")?;
+        let source = request
+            .source
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .ok_or("Choose a voice recording.")?;
         let language = request
             .language
             .as_deref()
@@ -292,7 +302,9 @@ mod imp {
         if let Some((locale, engine)) = consent {
             let consent_path = request
                 .consent_file
-                .clone()
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
                 .ok_or("Choose a recording of the consent script.")?;
             let clip = AudioClip::from_audio_file(&consent_path).map_err(|e| e.to_string())?;
             let mut metadata = request.consent_metadata.clone().unwrap_or_default();
@@ -441,16 +453,27 @@ mod imp {
             assert!(build_identity(&req, None)
                 .unwrap_err()
                 .contains("voice name"));
+            req.name = Some("   ".into());
+            assert!(build_identity(&req, None)
+                .unwrap_err()
+                .contains("voice name"));
 
             let mut req = request(std::path::Path::new("x.wav"));
             req.source = None;
             assert!(build_identity(&req, None)
                 .unwrap_err()
                 .contains("voice recording"));
+            req.source = Some("  ".into());
+            assert!(build_identity(&req, None)
+                .unwrap_err()
+                .contains("voice recording"));
 
             // Consent-gated engine but no consent recording supplied.
             let clip = write_temp_wav("consent-missing");
-            let req = request(&clip);
+            let mut req = request(&clip);
+            let err = build_identity(&req, Some(("en-US", "azure"))).unwrap_err();
+            assert!(err.contains("consent script"), "got: {err}");
+            req.consent_file = Some("  ".into());
             let err = build_identity(&req, Some(("en-US", "azure"))).unwrap_err();
             let _ = std::fs::remove_file(&clip);
             assert!(err.contains("consent script"), "got: {err}");

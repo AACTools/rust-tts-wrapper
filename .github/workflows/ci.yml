@@ -44,6 +44,11 @@ jobs:
       - name: Build cloud-only
         run: cargo build --locked --no-default-features --features cloud
 
+      - name: Clippy + clone FFI tests (cloning feature)
+        run: |
+          cargo clippy --locked --no-default-features --features cloud,cloning -- -D warnings
+          cargo test --locked --no-default-features --features cloud,cloning --lib clone_ffi
+
       - name: Build + test floravox
         # ort's static prebuilts download per-platform and can 504 (same
         # flakiness as the sherpaonnx builds) — non-blocking until proven.
@@ -135,11 +140,6 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --no-default-features --features avsynth,cloud
-
-      - name: Clippy + clone FFI tests (cloning feature)
-        run: |
-          cargo clippy --locked --no-default-features --features cloud,cloning -- -D warnings
-          cargo test --locked --no-default-features --features cloud,cloning --lib clone_ffi
 
   mobile-cross-compile:
     # Android + iOS are release platforms now (publish.yml ships .so/.a for

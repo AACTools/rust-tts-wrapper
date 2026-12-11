@@ -205,17 +205,6 @@ def _load_lib():
     _lib.tts_model_adopt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     _lib.tts_create_for_model.restype = ctypes.c_void_p
     _lib.tts_create_for_model.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    # Voice-cloning additions (tts_clone_*; JSON in/out, owned char*).
-    _lib.tts_cloning_engines.restype = ctypes.c_void_p
-    _lib.tts_cloning_engines.argtypes = []
-    _lib.tts_clone_consent_spec.restype = ctypes.c_void_p
-    _lib.tts_clone_consent_spec.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    _lib.tts_clone_voice.restype = ctypes.c_void_p
-    _lib.tts_clone_voice.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    _lib.tts_poll_clone.restype = ctypes.c_void_p
-    _lib.tts_poll_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    _lib.tts_delete_clone.restype = ctypes.c_void_p
-    _lib.tts_delete_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
 
     # The GH #68/#69 symbols are additive: an older native build (pre
     # PR #72) does not export them. Probe and give callers a clear
@@ -235,6 +224,9 @@ def _load_lib():
             "tts_create_for_model",
         )
     )
+    # Voice-cloning additions (tts_clone_*; JSON in/out, owned char*).
+    # Probe before configuring signatures so an older native library does
+    # not raise AttributeError inside _load_lib().
     global _clone_abi_available
     _clone_abi_available = all(
         hasattr(_lib, sym)
@@ -246,6 +238,17 @@ def _load_lib():
             "tts_delete_clone",
         )
     )
+    if _clone_abi_available:
+        _lib.tts_cloning_engines.restype = ctypes.c_void_p
+        _lib.tts_cloning_engines.argtypes = []
+        _lib.tts_clone_consent_spec.restype = ctypes.c_void_p
+        _lib.tts_clone_consent_spec.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_clone_voice.restype = ctypes.c_void_p
+        _lib.tts_clone_voice.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_poll_clone.restype = ctypes.c_void_p
+        _lib.tts_poll_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_delete_clone.restype = ctypes.c_void_p
+        _lib.tts_delete_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     global _parity_available
     _parity_available = all(
         hasattr(_lib, sym)
