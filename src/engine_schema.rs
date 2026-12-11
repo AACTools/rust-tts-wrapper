@@ -352,6 +352,15 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 .note("Boundary offsets are UTF-16 code units (ISpVoice events)"),
         )),
 
+        "espeak-ng" => Some((
+            vec![
+                SetupField::file("executablePath", "eSpeak NG Rust executable"),
+                SetupField::directory("dataPath", "eSpeak NG data directory"),
+            ],
+            EngineCapabilityInfo::new(true, true, true, false, false, false, false, false)
+                .note("Requires a separately installed espeak-ng-rs executable and voice data; buffered audio only"),
+        )),
+
         // ── Local model engines ──────────────────────────────────────
         "sherpaonnx" => Some((
             vec![

@@ -97,6 +97,11 @@ pub mod cloud_core {
 pub mod engine;
 pub mod engine_schema;
 pub mod error_codes;
+#[cfg(all(
+    feature = "espeak-ng",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod espeak_engine;
 pub mod factory;
 #[cfg(feature = "floravox")]
 pub mod floravox_engine;

@@ -417,3 +417,18 @@ front-end drops them).
 - **Voice cloning** across cloud engines (Google ICV, Azure Personal
   Voice, Qwen, ElevenLabs) is covered in
   [voice-cloning.md](voice-cloning.md).
+
+### eSpeak NG via the Rust CLI
+
+Build the wrapper with `--features espeak-ng` on Linux, macOS, or Windows.
+Install the separately distributed GPL-3.0-or-later Rust CLI with
+`cargo install espeak-ng --version 0.3.0 --no-default-features --bin espeak-ng-rs`
+and install the eSpeak NG voice data separately. The wrapper communicates with
+the executable over standard input and output.
+
+Create engine `espeak-ng` with an empty configuration to find `espeak-ng-rs`
+on PATH. Use `executablePath` for a custom executable location and `dataPath`
+if eSpeak NG cannot discover the data directory itself. Voice IDs come from the
+installed voice files. Gender is unknown when the CLI has no gender metadata.
+This backend supports voice listing, buffered PCM via an audio callback, and
+WAV synthesis. Device playback, cancellation, and word timing are unsupported.

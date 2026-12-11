@@ -41,6 +41,11 @@ jobs:
       - name: Run tests
         run: cargo test --locked --no-default-features --features system,cloud
 
+      - name: Clippy + test (eSpeak NG)
+        run: |
+          cargo clippy --locked --no-default-features --features espeak-ng -- -D warnings
+          cargo test --locked --no-default-features --features espeak-ng --lib
+
       - name: Build cloud-only
         run: cargo build --locked --no-default-features --features cloud
 
@@ -133,13 +138,13 @@ jobs:
           components: clippy
 
       - name: Clippy (macOS features)
-        run: cargo clippy --locked --no-default-features --features avsynth,cloud -- -D warnings
+        run: cargo clippy --locked --no-default-features --features avsynth,cloud,espeak-ng -- -D warnings
 
       - name: Build (macOS features)
-        run: cargo build --locked --no-default-features --features avsynth,cloud
+        run: cargo build --locked --no-default-features --features avsynth,cloud,espeak-ng
 
       - name: Run tests
-        run: cargo test --locked --no-default-features --features avsynth,cloud
+        run: cargo test --locked --no-default-features --features avsynth,cloud,espeak-ng
 
   mobile-cross-compile:
     # Android + iOS are release platforms now (publish.yml ships .so/.a for
@@ -218,10 +223,10 @@ jobs:
           components: clippy
 
       - name: Clippy (Windows features)
-        run: cargo clippy --locked --no-default-features --features sapi,cloud -- -D warnings
+        run: cargo clippy --locked --no-default-features --features sapi,cloud,espeak-ng -- -D warnings
 
       - name: Build (Windows features)
-        run: cargo build --locked --no-default-features --features sapi,cloud
+        run: cargo build --locked --no-default-features --features sapi,cloud,espeak-ng
 
       - name: Run tests
-        run: cargo test --locked --no-default-features --features sapi,cloud
+        run: cargo test --locked --no-default-features --features sapi,cloud,espeak-ng
