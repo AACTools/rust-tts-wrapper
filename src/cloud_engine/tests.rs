@@ -1500,7 +1500,17 @@ pub(crate) fn test_unrealspeech_config_matrix() {
 #[test]
 pub(crate) fn test_upliftai_config_matrix() {
     let cfg = build_config("upliftai", &engine_creds("upliftai")).expect("upliftai");
-    assert_eq!(cfg.synth_url, "https://api.upliftai.org/v1/tts");
+    assert_eq!(
+        cfg.synth_url,
+        "https://api.upliftai.org/v1/synthesis/text-to-speech"
+    );
+    assert_eq!(cfg.auth_header, "Authorization");
+    assert_eq!(cfg.auth_prefix, "Bearer ");
+    assert_eq!(cfg.voice_param, "voiceId");
+    assert_eq!(cfg.text_field, "text");
+    assert_eq!(cfg.default_voice.as_deref(), Some("v_8eelc901"));
+    assert_eq!(cfg.extra_body["outputFormat"], "MP3_22050_128");
+    assert!(!cfg.response_is_pcm);
 }
 
 #[test]
@@ -1568,8 +1578,23 @@ pub(crate) fn test_static_voice_counts() {
     assert_eq!(static_voices("murf").unwrap().len(), 15);
     assert_eq!(static_voices("unrealspeech").unwrap().len(), 8);
     assert_eq!(static_voices("xai").unwrap().len(), 6);
-    assert_eq!(static_voices("upliftai").unwrap().len(), 4);
     assert_eq!(static_voices("modelslab").unwrap().len(), 9);
+}
+
+#[test]
+pub(crate) fn test_upliftai_bundled_catalog() {
+    let catalog = static_voices("upliftai").expect("UpliftAI catalog");
+    assert_eq!(catalog.len(), 92);
+    let by_id: HashMap<_, _> = catalog
+        .iter()
+        .map(|voice| (voice.id.as_str(), voice))
+        .collect();
+    assert_eq!(by_id.len(), catalog.len());
+    assert_eq!(by_id["jinn"].primary_language(), "ur-PK");
+    assert_eq!(by_id["sindhi-patriarch"].primary_language(), "ur-PK");
+    assert_eq!(by_id["v_meklc281"].primary_language(), "ur-PK");
+    assert_eq!(by_id["v_sd0kl3m9"].primary_language(), "sd-PK");
+    assert_eq!(by_id["v_bl0ab8c4"].primary_language(), "bal-PK");
 }
 
 #[test]
