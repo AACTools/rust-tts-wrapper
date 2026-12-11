@@ -63,11 +63,19 @@ fn parse_voices(table: &str) -> Vec<Voice> {
     table
         .lines()
         .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            columns.next()?.parse::<u8>().ok()?;
-            let locale = columns.next()?;
-            let (_, gender) = columns.next()?.split_once('/')?;
-            let mut name_and_file: Vec<_> = columns.collect();
+            let (prefix, suffix) = line.split_once('/')?;
+            // Long tags can run directly into the fixed-width age column.
+            let age_start = prefix.len().checked_sub(2)?;
+            let age = prefix.get(age_start..)?.trim();
+            if age != "--" && age.parse::<u8>().is_err() {
+                return None;
+            }
+            let mut prefix_columns = prefix.get(..age_start)?.split_whitespace();
+            prefix_columns.next()?.parse::<u8>().ok()?;
+            let locale = prefix_columns.next()?;
+            let mut suffix_columns = suffix.split_whitespace();
+            let gender = suffix_columns.next()?;
+            let mut name_and_file: Vec<_> = suffix_columns.collect();
             let file = name_and_file.pop()?;
             if name_and_file.is_empty() || locale == "variant" {
                 return None;
@@ -220,9 +228,11 @@ mod tests {
         let voices = parse_voices(
             "Pty Language       Age/Gender VoiceName            File\n\
              5  en-us          --/M       English (America)    gmw/en-US\n\
-             5  fr             --/F       French (France)      roa/fr\n",
+             5  fr             --/F       French (France)      roa/fr\n\
+             5  vi-vn-x-central--/-      Vietnamese (Central) aav/vi-VN-x-central\n",
         );
-        assert_eq!(voices.len(), 2);
+        assert_eq!(voices.len(), 3);
+        assert_eq!(voices[2].primary_language(), "vi-vn-x-central");
         assert_eq!(voices[0].id, "gmw/en-US");
         assert_eq!(voices[0].name, "English (America)");
         assert_eq!(voices[0].gender, Gender::Male);
