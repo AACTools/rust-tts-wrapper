@@ -51,6 +51,8 @@ required-features = ["sherpaonnx"]
 # (feature + target_os).
 default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
+# Desktop bridge to a separately installed espeak-ng-rs executable.
+espeak-ng = []
 # cloud-core: the pure provider shapes shared by native + wasm (config,
 # sigv4, request builders, response parsers) — no HTTP stack
 cloud-core = ["dep:base64", "speechmarkdown", "dep:sha2"]
