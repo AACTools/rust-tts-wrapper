@@ -251,6 +251,78 @@ declare class TtsClient extends NodeJS.EventEmitter {
   static forModel(engineId: string, modelId: string): TtsClient;
 }
 
+/** A voice enrolled with a cloning engine. `voiceId` is an ordinary
+ * voice string: pass it to a TtsClient for the same engine/credentials
+ * via setVoice to speak with the cloned voice. `model` is set when the
+ * provider binds voices to a specific model. */
+export interface ClonedVoiceHandle {
+  engine: string;
+  voiceId: string;
+  model: string | null;
+}
+
+/** The consent gate some engines impose before enrolment (Google/Azure):
+ * the exact `script` to record, its `locale`, and the extra metadata
+ * keys the enrolment must carry. */
+export interface CloneConsentSpec {
+  script: string;
+  locale: string;
+  metadataKeys: string[];
+}
+
+/** Enrolment outcome: exactly one of `handle` / `jobId` is set. */
+export interface CloneOutcome {
+  handle?: ClonedVoiceHandle;
+  jobId?: string;
+}
+
+/** One enrolment request for VoiceCloner.cloneVoice. */
+export interface CloneVoiceRequest {
+  /** Display name for the voice. */
+  name: string;
+  /** Reference recording path, or an Apple Personal Voice "Recordings" zip. */
+  source: string;
+  /** BCP-47 hint for the recording; some providers require it. */
+  language?: string;
+  /** Exact transcript of `source`; some engines require it. */
+  transcript?: string;
+  /** Consent-script recording; required when cloneConsentSpec returns a spec. */
+  consentFile?: string;
+  /** Provider metadata for the consent recording. */
+  consentMetadata?: Record<string, string>;
+}
+
+/** Voice enrolment over the tts_clone_* ABI. Every method throws
+ * TtsError on failure (including builds without the `cloning` feature). */
+export declare class VoiceCloner {
+  /** Engine ids whose cloners this native build compiled in. */
+  static cloningEngines(): string[];
+  /** The consent script an engine needs recorded first, or null when it
+   * enrolls instantly. Ask before recording anything. */
+  static cloneConsentSpec(
+    engineId: string,
+    credentials?: Record<string, string> | null,
+  ): CloneConsentSpec | null;
+  /** Enroll a voice; returns {handle} or {jobId} (poll later). */
+  static cloneVoice(
+    engineId: string,
+    credentials: Record<string, string> | null | undefined,
+    request: CloneVoiceRequest,
+  ): CloneOutcome;
+  /** Poll an async enrolment (e.g. Azure) until it resolves. */
+  static pollClone(
+    engineId: string,
+    credentials: Record<string, string> | null | undefined,
+    jobId: string,
+  ): CloneOutcome;
+  /** Delete an enrolled voice at the provider (quota hygiene). */
+  static deleteClone(
+    engineId: string,
+    credentials: Record<string, string> | null | undefined,
+    handle: ClonedVoiceHandle,
+  ): void;
+}
+
 /** Preload the shared library (throws with guidance if not found). */
 export function loadLibrary(explicitPath?: string): unknown;
 

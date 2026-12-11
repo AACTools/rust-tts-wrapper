@@ -23,6 +23,7 @@ from tts_wrapper import (
     TTSClient,
     TtsErrorCode,
     TTSError,
+    VoiceCloner,
     _load_lib,
 )
 
@@ -252,3 +253,40 @@ class ModelManagement(unittest.TestCase):
         fv = [m for m in TTSClient.local_models() if m.engine == "floravox"]
         for m in fv:
             self.assertTrue(m.experimental)
+
+
+class VoiceCloning(unittest.TestCase):
+    """tts_clone_* ABI. The library must be built with the `cloning`
+    feature; no test here touches the network (bogus engines and missing
+    recordings must fail before any provider call)."""
+
+    def test_engines_include_cloud_providers(self):
+        engines = VoiceCloner.cloning_engines()
+        for expected in ("azure", "google", "elevenlabs", "qwen"):
+            self.assertIn(expected, engines)
+
+    def test_bogus_engine_clone_raises(self):
+        with self.assertRaises(TTSError) as cm:
+            VoiceCloner.clone_voice(
+                "bogus-clone-engine", None, "Test", "missing.wav"
+            )
+        self.assertIn("bogus-clone-engine", str(cm.exception))
+
+    def test_bogus_engine_consent_spec_raises(self):
+        with self.assertRaises(TTSError):
+            VoiceCloner.clone_consent_spec("bogus-clone-engine")
+
+    def test_poll_without_job_id_raises(self):
+        with self.assertRaises(TTSError):
+            VoiceCloner.poll_clone("azure", None, "")
+
+    def test_clone_without_recording_raises(self):
+        # Real engine, dummy key: request validation (the missing source
+        # file) must surface as TTSError, never a crash.
+        with self.assertRaises(TTSError):
+            VoiceCloner.clone_voice(
+                "elevenlabs",
+                {"apiKey": "dummy"},
+                "Test",
+                "missing-file.wav",
+            )

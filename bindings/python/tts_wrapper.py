@@ -224,6 +224,31 @@ def _load_lib():
             "tts_create_for_model",
         )
     )
+    # Voice-cloning additions (tts_clone_*; JSON in/out, owned char*).
+    # Probe before configuring signatures so an older native library does
+    # not raise AttributeError inside _load_lib().
+    global _clone_abi_available
+    _clone_abi_available = all(
+        hasattr(_lib, sym)
+        for sym in (
+            "tts_cloning_engines",
+            "tts_clone_consent_spec",
+            "tts_clone_voice",
+            "tts_poll_clone",
+            "tts_delete_clone",
+        )
+    )
+    if _clone_abi_available:
+        _lib.tts_cloning_engines.restype = ctypes.c_void_p
+        _lib.tts_cloning_engines.argtypes = []
+        _lib.tts_clone_consent_spec.restype = ctypes.c_void_p
+        _lib.tts_clone_consent_spec.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_clone_voice.restype = ctypes.c_void_p
+        _lib.tts_clone_voice.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_poll_clone.restype = ctypes.c_void_p
+        _lib.tts_poll_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+        _lib.tts_delete_clone.restype = ctypes.c_void_p
+        _lib.tts_delete_clone.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     global _parity_available
     _parity_available = all(
         hasattr(_lib, sym)
@@ -242,6 +267,13 @@ _parity_available: Optional[bool] = None
 
 _models_abi_available: Optional[bool] = None
 
+_clone_abi_available: Optional[bool] = None
+
+_CLONE_ABI_PRECEDES = (
+    "native rust_tts_wrapper predates the voice-cloning ABI "
+    "(tts_clone_*); rebuild the library with the `cloning` feature"
+)
+
 _MODELS_ABI_PRECEDES = (
     "native rust_tts_wrapper predates the #102 model-management ABI "
     "(PR #103); rebuild the library"
@@ -256,6 +288,11 @@ _PARITY_PRECEDES = (
 def _require_parity() -> None:
     if _load_lib() and not _parity_available:
         raise TTSError(_PARITY_PRECEDES)
+
+
+def _require_clone_abi() -> None:
+    if _load_lib() and not _clone_abi_available:
+        raise TTSError(_CLONE_ABI_PRECEDES)
 
 
 def _require_models_abi() -> None:
@@ -1262,6 +1299,212 @@ if _HAS_PURE_PYTHON_TTS:
 
         def close(self) -> None:
             self._native.close()
+
+
+# ---------------------------------------------------------------------------
+# Voice cloning (tts_clone_* ABI)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ClonedVoiceHandle:
+    """A voice enrolled with a cloning engine.
+
+    ``voice_id`` is an ordinary voice string: pass it to
+    :meth:`TTSClient.set_voice` (on a client created with the same engine
+    and credentials) to speak with the cloned voice. ``model`` is set when
+    the provider binds voices to a specific model.
+    """
+
+    engine: str
+    voice_id: str
+    model: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CloneConsentSpec:
+    """The consent gate some engines impose before enrolment (Google
+    Instant Custom Voice, Azure Personal Voice): the exact ``script`` the
+    user must record, its ``locale``, and the extra ``metadata_keys`` the
+    enrolment request must carry."""
+
+    script: str
+    locale: str
+    metadata_keys: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CloneOutcome:
+    """Result of an enrolment attempt or poll. Exactly one of ``handle``
+    (ready to speak with) and ``job_id`` (still enrolling; poll again) is
+    set."""
+
+    handle: Optional[ClonedVoiceHandle] = None
+    job_id: Optional[str] = None
+
+    @property
+    def ready(self) -> bool:
+        return self.handle is not None
+
+
+def _clone_call(ptr, what: str):
+    """Copy + free an owned clone-ABI JSON string; ``{"error": ...}``
+    becomes :class:`TTSError` (including builds without the ``cloning``
+    feature, which answer every clone call that way)."""
+    lib = _load_lib()
+    if not ptr:
+        raise TTSError(f"{what} returned null")
+    try:
+        raw = ctypes.cast(ptr, ctypes.c_char_p).value
+        parsed = json.loads(raw.decode("utf-8", "replace")) if raw else None
+    except json.JSONDecodeError as e:
+        raise TTSError(f"{what} JSON failed to parse: {e}") from e
+    finally:
+        lib.tts_free_string(ptr)
+    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+        raise TTSError(parsed["error"])
+    return parsed
+
+
+def _credentials_json(credentials: Optional[Dict[str, str]]) -> bytes:
+    return json.dumps(credentials or {}).encode("utf-8")
+
+
+def _parse_clone_outcome(parsed, what: str) -> CloneOutcome:
+    if isinstance(parsed, dict):
+        handle = parsed.get("handle")
+        if isinstance(handle, dict):
+            return CloneOutcome(
+                handle=ClonedVoiceHandle(
+                    engine=str(handle.get("engine", "")),
+                    voice_id=str(handle.get("voice_id", "")),
+                    model=handle.get("model") or None,
+                )
+            )
+        job_id = parsed.get("jobId")
+        if isinstance(job_id, str):
+            return CloneOutcome(job_id=job_id)
+    raise TTSError(f"{what}: unexpected response shape")
+
+
+class VoiceCloner:
+    """Voice enrolment over the ``tts_clone_*`` ABI: bank a voice once
+    with a cloning-capable engine, then speak with it through the ordinary
+    :class:`TTSClient` surface using the returned handle's ``voice_id``."""
+
+    @staticmethod
+    def cloning_engines() -> List[str]:
+        """Engine ids whose cloners this native build compiled in."""
+        _require_clone_abi()
+        lib = _load_lib()
+        parsed = _clone_call(lib.tts_cloning_engines(), "tts_cloning_engines")
+        if not isinstance(parsed, list):
+            raise TTSError("tts_cloning_engines returned unparseable JSON")
+        return [str(e) for e in parsed]
+
+    @staticmethod
+    def clone_consent_spec(
+        engine_id: str, credentials: Optional[Dict[str, str]] = None
+    ) -> Optional[CloneConsentSpec]:
+        """The consent script ``engine_id`` needs recorded before
+        enrolment, or ``None`` when the engine enrolls instantly. Ask this
+        before recording anything."""
+        _require_clone_abi()
+        lib = _load_lib()
+        parsed = _clone_call(
+            lib.tts_clone_consent_spec(
+                engine_id.encode("utf-8"), _credentials_json(credentials)
+            ),
+            "tts_clone_consent_spec",
+        )
+        if parsed is None:
+            return None
+        if not isinstance(parsed, dict):
+            raise TTSError("tts_clone_consent_spec returned unparseable JSON")
+        keys = parsed.get("metadataKeys") or []
+        return CloneConsentSpec(
+            script=str(parsed.get("script", "")),
+            locale=str(parsed.get("locale", "")),
+            metadata_keys=[str(k) for k in keys],
+        )
+
+    @staticmethod
+    def clone_voice(
+        engine_id: str,
+        credentials: Optional[Dict[str, str]],
+        name: str,
+        source: str,
+        language: Optional[str] = None,
+        transcript: Optional[str] = None,
+        consent_file: Optional[str] = None,
+        consent_metadata: Optional[Dict[str, str]] = None,
+    ) -> CloneOutcome:
+        """Enroll a voice. ``source`` is a reference recording path (or an
+        Apple Personal Voice "Recordings" zip); ``transcript`` is its exact
+        words when known. Consent-gated engines additionally need
+        ``consent_file`` (a recording of the script from
+        :meth:`clone_consent_spec`) and its metadata."""
+        _require_clone_abi()
+        lib = _load_lib()
+        request = {
+            "name": name,
+            "source": source,
+            "language": language,
+            "transcript": transcript,
+            "consentFile": consent_file,
+            "consentMetadata": consent_metadata,
+        }
+        parsed = _clone_call(
+            lib.tts_clone_voice(
+                engine_id.encode("utf-8"),
+                _credentials_json(credentials),
+                json.dumps(request).encode("utf-8"),
+            ),
+            "tts_clone_voice",
+        )
+        return _parse_clone_outcome(parsed, "tts_clone_voice")
+
+    @staticmethod
+    def poll_clone(
+        engine_id: str, credentials: Optional[Dict[str, str]], job_id: str
+    ) -> CloneOutcome:
+        """Poll an async enrolment (e.g. Azure) until it resolves."""
+        _require_clone_abi()
+        lib = _load_lib()
+        parsed = _clone_call(
+            lib.tts_poll_clone(
+                engine_id.encode("utf-8"),
+                _credentials_json(credentials),
+                job_id.encode("utf-8"),
+            ),
+            "tts_poll_clone",
+        )
+        return _parse_clone_outcome(parsed, "tts_poll_clone")
+
+    @staticmethod
+    def delete_clone(
+        engine_id: str,
+        credentials: Optional[Dict[str, str]],
+        handle: ClonedVoiceHandle,
+    ) -> None:
+        """Delete an enrolled voice at the provider (quota hygiene)."""
+        _require_clone_abi()
+        lib = _load_lib()
+        handle_json = json.dumps(
+            {
+                "engine": handle.engine,
+                "voice_id": handle.voice_id,
+                "model": handle.model,
+            }
+        ).encode("utf-8")
+        _clone_call(
+            lib.tts_delete_clone(
+                engine_id.encode("utf-8"),
+                _credentials_json(credentials),
+                handle_json,
+            ),
+            "tts_delete_clone",
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -225,6 +225,29 @@ function loadLibrary(explicitPath) {
     if (!parity[name]) throw new Error(PARITY_PRECEDES);
     return parity[name];
   };
+  // Voice-cloning symbols (tts_clone_*): additive like the sets above —
+  // probe so an older native build gets a clear error.
+  const CLONE_PRECEDES =
+    "native rust_tts_wrapper predates the voice-cloning ABI (tts_clone_*); rebuild the library with the `cloning` feature";
+  const cloneFns = {
+    tts_cloning_engines: optional("void *tts_cloning_engines()"),
+    tts_clone_consent_spec: optional(
+      "void *tts_clone_consent_spec(const char *engine_id, const char *credentials_json)",
+    ),
+    tts_clone_voice: optional(
+      "void *tts_clone_voice(const char *engine_id, const char *credentials_json, const char *request_json)",
+    ),
+    tts_poll_clone: optional(
+      "void *tts_poll_clone(const char *engine_id, const char *credentials_json, const char *job_id)",
+    ),
+    tts_delete_clone: optional(
+      "void *tts_delete_clone(const char *engine_id, const char *credentials_json, const char *handle_json)",
+    ),
+  };
+  const needClone = (name) => {
+    if (!cloneFns[name]) throw new Error(CLONE_PRECEDES);
+    return cloneFns[name];
+  };
 
   return {
     lib,
@@ -234,6 +257,7 @@ function loadLibrary(explicitPath) {
     setters,
     parity: { fns: parity, needParity },
     models: { fns: modelsFns, needModels },
+    clone: { fns: cloneFns, needClone },
     TtsVoice,
     TtsEngineInfo,
   };
@@ -892,4 +916,135 @@ class TtsClient extends EventEmitter {
   }
 }
 
-module.exports = { TtsClient, TtsError, TtsErrorCode, loadLibrary, resolveLibraryPath };
+/**
+ * Read an owned clone-ABI JSON string: a `{"error": …}` envelope becomes
+ * a TtsError (including builds without the `cloning` feature, which
+ * answer every clone call that way). Returns the parsed value (which may
+ * legitimately be null for the consent-spec answer).
+ */
+function readCloneJson(abi, ptr, fnName) {
+  if (!ptr) throw new TtsError(`${fnName} returned null`);
+  const parsed = readOwnedJson(abi, ptr);
+  if (parsed && typeof parsed === "object" && typeof parsed.error === "string") {
+    throw new TtsError(parsed.error);
+  }
+  return parsed;
+}
+
+/** Normalise a clone outcome: `{handle}` or `{jobId}` (exactly one set). */
+function normalizeCloneOutcome(parsed, fnName) {
+  if (parsed && typeof parsed === "object") {
+    if (parsed.handle && typeof parsed.handle === "object") {
+      const h = parsed.handle;
+      return {
+        handle: {
+          engine: cstr(h.engine),
+          voiceId: cstr(h.voice_id),
+          model: typeof h.model === "string" ? h.model : null,
+        },
+      };
+    }
+    if (typeof parsed.jobId === "string") {
+      return { jobId: parsed.jobId };
+    }
+  }
+  throw new TtsError(`${fnName}: unexpected response shape`);
+}
+
+/**
+ * Voice enrolment over the tts_clone_* ABI: bank a voice once with a
+ * cloning-capable engine, then speak with it through TtsClient using the
+ * returned handle's voiceId. All methods throw TtsError on failure and
+ * accept an optional preloaded ABI as the last argument.
+ */
+class VoiceCloner {
+  /** Engine ids whose cloners this native build compiled in. */
+  static cloningEngines(abi) {
+    const a = abi ?? loadLibrary();
+    const parsed = readCloneJson(a, a.clone.needClone("tts_cloning_engines")(), "tts_cloning_engines");
+    if (!Array.isArray(parsed)) {
+      throw new TtsError("tts_cloning_engines returned unparseable JSON");
+    }
+    return parsed.map(cstr);
+  }
+
+  /**
+   * The consent script `engineId` needs recorded before enrolment
+   * (Google/Azure), or null when it enrolls instantly. Ask before
+   * recording anything.
+   */
+  static cloneConsentSpec(engineId, credentials, abi) {
+    const a = abi ?? loadLibrary();
+    const parsed = readCloneJson(
+      a,
+      a.clone.needClone("tts_clone_consent_spec")(
+        engineId,
+        JSON.stringify(credentials ?? {}),
+      ),
+      "tts_clone_consent_spec",
+    );
+    if (parsed === null) return null;
+    if (typeof parsed !== "object") {
+      throw new TtsError("tts_clone_consent_spec returned unparseable JSON");
+    }
+    return {
+      script: cstr(parsed.script),
+      locale: cstr(parsed.locale),
+      metadataKeys: Array.isArray(parsed.metadataKeys) ? parsed.metadataKeys.map(cstr) : [],
+    };
+  }
+
+  /**
+   * Enroll a voice. `request`: {name, source (audio path or Personal
+   * Voice zip), language?, transcript?, consentFile?, consentMetadata?}.
+   * Returns {handle} or {jobId} (poll later).
+   */
+  static cloneVoice(engineId, credentials, request, abi) {
+    const a = abi ?? loadLibrary();
+    const parsed = readCloneJson(
+      a,
+      a.clone.needClone("tts_clone_voice")(
+        engineId,
+        JSON.stringify(credentials ?? {}),
+        JSON.stringify(request ?? {}),
+      ),
+      "tts_clone_voice",
+    );
+    return normalizeCloneOutcome(parsed, "tts_clone_voice");
+  }
+
+  /** Poll an async enrolment (e.g. Azure) until it resolves. */
+  static pollClone(engineId, credentials, jobId, abi) {
+    const a = abi ?? loadLibrary();
+    const parsed = readCloneJson(
+      a,
+      a.clone.needClone("tts_poll_clone")(
+        engineId,
+        JSON.stringify(credentials ?? {}),
+        jobId,
+      ),
+      "tts_poll_clone",
+    );
+    return normalizeCloneOutcome(parsed, "tts_poll_clone");
+  }
+
+  /** Delete an enrolled voice at the provider (quota hygiene). */
+  static deleteClone(engineId, credentials, handle, abi) {
+    const a = abi ?? loadLibrary();
+    readCloneJson(
+      a,
+      a.clone.needClone("tts_delete_clone")(
+        engineId,
+        JSON.stringify(credentials ?? {}),
+        JSON.stringify({
+          engine: handle?.engine ?? "",
+          voice_id: handle?.voiceId ?? "",
+          model: handle?.model ?? null,
+        }),
+      ),
+      "tts_delete_clone",
+    );
+  }
+}
+
+module.exports = { TtsClient, VoiceCloner, TtsError, TtsErrorCode, loadLibrary, resolveLibraryPath };

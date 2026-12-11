@@ -191,6 +191,222 @@ public typealias VisemeCallback = @Sendable (_ visemeId: Int32, _ offsetSec: Dou
 public typealias LifecycleCallback = @Sendable () -> Void
 public typealias ErrorCallback = @Sendable (_ error: String) -> Void
 
+/// A voice enrolled with a cloning engine. `voiceId` is an ordinary voice
+/// string: pass it to a `TtsClient` created with the same engine and
+/// credentials (`setVoice`) to speak with the cloned voice. `model` is
+/// set when the provider binds voices to a specific model.
+public struct ClonedVoiceHandle: Sendable, Hashable {
+    public var engine: String
+    public var voiceId: String
+    public var model: String?
+
+    public init(engine: String, voiceId: String, model: String? = nil) {
+        self.engine = engine
+        self.voiceId = voiceId
+        self.model = model
+    }
+}
+
+/// The consent gate some engines impose before enrolment (Google Instant
+/// Custom Voice, Azure Personal Voice): the exact `script` the user must
+/// record, its `locale`, and the extra `metadataKeys` the enrolment
+/// request must carry. Ask `VoiceCloner.consentSpec` before recording.
+public struct CloneConsentSpec: Sendable, Hashable {
+    public var script: String
+    public var locale: String
+    public var metadataKeys: [String]
+
+    public init(script: String, locale: String, metadataKeys: [String] = []) {
+        self.script = script
+        self.locale = locale
+        self.metadataKeys = metadataKeys
+    }
+}
+
+/// Result of an enrolment attempt or poll.
+public enum CloneOutcome: Sendable, Hashable {
+    /// The voice is enrolled and ready to speak with.
+    case ready(ClonedVoiceHandle)
+    /// The provider is still enrolling (Azure); poll again with the job id.
+    case pending(jobId: String)
+}
+
+/// One enrolment request for `VoiceCloner.cloneVoice`.
+public struct CloneVoiceRequest: Sendable {
+    /// Display name for the voice (also seeds provider-side names).
+    public var name: String
+    /// Reference recording path, or an Apple Personal Voice "Recordings" zip.
+    public var source: String
+    /// BCP-47 hint for the recording; some providers require it.
+    public var language: String?
+    /// Exact transcript of `source`; some engines require it.
+    public var transcript: String?
+    /// Consent-script recording; required when the engine has a spec.
+    public var consentFile: String?
+    /// Provider metadata for the consent recording (locale, talent name, …).
+    public var consentMetadata: [String: String]?
+
+    public init(
+        name: String,
+        source: String,
+        language: String? = nil,
+        transcript: String? = nil,
+        consentFile: String? = nil,
+        consentMetadata: [String: String]? = nil
+    ) {
+        self.name = name
+        self.source = source
+        self.language = language
+        self.transcript = transcript
+        self.consentFile = consentFile
+        self.consentMetadata = consentMetadata
+    }
+}
+
+/// Voice enrolment over the `tts_clone_*` ABI: bank a voice once with a
+/// cloning-capable engine, then speak with it through the ordinary
+/// `TtsClient` surface using the returned handle's `voiceId`. Every
+/// method throws `TtsError` on failure (including builds compiled
+/// without the `cloning` feature, which answer every call that way).
+public enum VoiceCloner {
+    /// Engine ids whose cloners this native build compiled in.
+    public static func cloningEngines() throws -> [String] {
+        let parsed = try call("tts_cloning_engines") { tts_cloning_engines() }
+        guard let arr = parsed as? [Any] else {
+            throw TtsError("tts_cloning_engines returned unparseable JSON")
+        }
+        return arr.compactMap { $0 as? String }
+    }
+
+    /// The consent script `engineId` needs recorded before enrolment, or
+    /// `nil` when the engine enrolls instantly.
+    public static func consentSpec(
+        engineId: String, credentials: [String: String] = [:]
+    ) throws -> CloneConsentSpec? {
+        let credsJson = credentialsJSON(credentials)
+        let parsed = try call("tts_clone_consent_spec") {
+            engineId.withCString { e in credsJson.withCString { c in tts_clone_consent_spec(e, c) } }
+        }
+        guard let parsed else { return nil }
+        guard let dict = parsed as? [String: Any] else {
+            throw TtsError("tts_clone_consent_spec returned unparseable JSON")
+        }
+        return CloneConsentSpec(
+            script: dict["script"] as? String ?? "",
+            locale: dict["locale"] as? String ?? "",
+            metadataKeys: (dict["metadataKeys"] as? [Any])?.compactMap { $0 as? String } ?? []
+        )
+    }
+
+    /// Enroll a voice with `engineId`; `.pending` means poll `pollClone`.
+    public static func cloneVoice(
+        engineId: String,
+        credentials: [String: String] = [:],
+        request: CloneVoiceRequest
+    ) throws -> CloneOutcome {
+        var req: [String: Any] = ["name": request.name, "source": request.source]
+        if let language = request.language { req["language"] = language }
+        if let transcript = request.transcript { req["transcript"] = transcript }
+        if let consentFile = request.consentFile { req["consentFile"] = consentFile }
+        if let consentMetadata = request.consentMetadata { req["consentMetadata"] = consentMetadata }
+        let reqJson = (try? JSONSerialization.data(withJSONObject: req))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let credsJson = credentialsJSON(credentials)
+        let parsed = try call("tts_clone_voice") {
+            engineId.withCString { e in
+                credsJson.withCString { c in
+                    reqJson.withCString { r in tts_clone_voice(e, c, r) }
+                }
+            }
+        }
+        return try outcome(parsed, "tts_clone_voice")
+    }
+
+    /// Poll an async enrolment (e.g. Azure) until it resolves.
+    public static func pollClone(
+        engineId: String,
+        credentials: [String: String] = [:],
+        jobId: String
+    ) throws -> CloneOutcome {
+        let credsJson = credentialsJSON(credentials)
+        let parsed = try call("tts_poll_clone") {
+            engineId.withCString { e in credsJson.withCString { c in jobId.withCString { j in tts_poll_clone(e, c, j) } } }
+        }
+        return try outcome(parsed, "tts_poll_clone")
+    }
+
+    /// Delete an enrolled voice at the provider (quota hygiene).
+    public static func deleteClone(
+        engineId: String,
+        credentials: [String: String] = [:],
+        handle: ClonedVoiceHandle
+    ) throws {
+        var handleObj: [String: Any] = ["engine": handle.engine, "voice_id": handle.voiceId]
+        if let model = handle.model {
+            handleObj["model"] = model
+        } else {
+            handleObj["model"] = NSNull()
+        }
+        let handleJson = (try? JSONSerialization.data(withJSONObject: handleObj))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let credsJson = credentialsJSON(credentials)
+        _ = try call("tts_delete_clone") {
+            engineId.withCString { e in
+                credsJson.withCString { c in
+                    handleJson.withCString { h in tts_delete_clone(e, c, h) }
+                }
+            }
+        }
+    }
+
+    // --- helpers ---------------------------------------------------------
+
+    private static func credentialsJSON(_ credentials: [String: String]) -> String {
+        (try? JSONSerialization.data(withJSONObject: credentials))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    /// Run one clone-ABI call: copy + free the owned JSON string, turn
+    /// the `{"error": …}` envelope into a throw, and hand back the parsed
+    /// value (`nil` for a JSON `null` answer, e.g. no consent spec).
+    private static func call(
+        _ fnName: String,
+        _ body: () -> UnsafeMutablePointer<CChar>?
+    ) throws -> Any? {
+        guard let ptr = body() else {
+            throw TtsError("\(fnName) returned null")
+        }
+        defer { tts_free_string(ptr) }
+        let json = String(cString: ptr)
+        if json == "null" { return nil }
+        guard let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) else {
+            throw TtsError("\(fnName) returned unparseable JSON")
+        }
+        if let dict = parsed as? [String: Any], let err = dict["error"] as? String {
+            throw TtsError(err)
+        }
+        return parsed
+    }
+
+    private static func outcome(_ parsed: Any?, _ fnName: String) throws -> CloneOutcome {
+        guard let dict = parsed as? [String: Any] else {
+            throw TtsError("\(fnName): unexpected response shape")
+        }
+        if let h = dict["handle"] as? [String: Any] {
+            return .ready(ClonedVoiceHandle(
+                engine: h["engine"] as? String ?? "",
+                voiceId: h["voice_id"] as? String ?? "",
+                model: h["model"] as? String
+            ))
+        }
+        if let jobId = dict["jobId"] as? String {
+            return .pending(jobId: jobId)
+        }
+        throw TtsError("\(fnName): unexpected response shape")
+    }
+}
+
 /// High-level Swift client for rust-tts-wrapper.
 ///
 /// Wraps a single engine instance (`tts_ctx *` on the C side) and exposes it
