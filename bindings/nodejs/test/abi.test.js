@@ -9,7 +9,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { TtsClient, loadLibrary } = require("../src/index.js");
+const { TtsClient, VoiceCloner, TtsError, loadLibrary } = require("../src/index.js");
 
 function makeClient() {
   // openai constructs offline; synthesis fails deterministically with a
@@ -261,4 +261,39 @@ test("#102 sherpa catalogue contract when compiled in", () => {
   for (const m of TtsClient.localModels().filter((m) => m.engine === "floravox")) {
     assert.equal(m.experimental, true, `${m.id} badged experimental`);
   }
+});
+
+// --- voice cloning (tts_clone_* ABI; library built with `cloning`) -----
+// No test here touches the network: bogus engines and missing recordings
+// must fail before any provider call.
+
+test("cloning engines include the cloud providers", () => {
+  const engines = VoiceCloner.cloningEngines();
+  for (const expected of ["azure", "google", "elevenlabs", "qwen"]) {
+    assert.ok(engines.includes(expected), `${expected} in ${engines}`);
+  }
+});
+
+test("bogus cloning engine surfaces the native error", () => {
+  assert.throws(
+    () =>
+      VoiceCloner.cloneVoice("bogus-clone-engine", null, {
+        name: "Test",
+        source: "missing.wav",
+      }),
+    (e) => e instanceof TtsError && e.message.includes("bogus-clone-engine"),
+  );
+  assert.throws(() => VoiceCloner.cloneConsentSpec("bogus-clone-engine"), TtsError);
+});
+
+test("poll without a job id and clone without a recording throw", () => {
+  assert.throws(() => VoiceCloner.pollClone("azure", null, ""), TtsError);
+  assert.throws(
+    () =>
+      VoiceCloner.cloneVoice("elevenlabs", { apiKey: "dummy" }, {
+        name: "Test",
+        source: "missing-file.wav",
+      }),
+    TtsError,
+  );
 });
