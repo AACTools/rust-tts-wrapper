@@ -75,9 +75,11 @@ pub mod ssml_expand;
 
 /// Voice cloning: bank a voice once (Personal Voice export / LJSpeech
 /// corpus), enroll it with cloning-capable engines, speak it everywhere.
-/// Rust-only for now; enable the `cloning` feature.
+/// Enable the `cloning` feature; embedding hosts use this module directly,
+/// linked hosts use the `tts_clone_*` C ABI in [`clone_ffi`].
 #[cfg(feature = "cloning")]
 pub mod cloning;
+pub mod clone_ffi;
 #[cfg(any(feature = "cloud", feature = "cloud-core"))]
 mod cloud_engine;
 
@@ -334,7 +336,7 @@ macro_rules! ffi_catch {
 /// conversions where the source data comes from engine APIs (voice names,
 /// error messages, etc.) and should never contain nulls, but we must not
 /// panic across the FFI boundary if it does.
-fn safe_cstring(s: impl AsRef<str>) -> CString {
+pub(crate) fn safe_cstring(s: impl AsRef<str>) -> CString {
     let s = s.as_ref();
     if let Ok(cs) = CString::new(s) {
         return cs;
