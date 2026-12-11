@@ -106,6 +106,15 @@ public static class Native
     [DllImport(Lib)] public static extern IntPtr tts_create_for_model([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
     [DllImport(Lib)] public static extern bool tts_model_adopt([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string modelId);
 
+    // Voice-cloning additions (ABI-additive). JSON in/out; free results with
+    // tts_free_string. Builds without the `cloning` feature answer
+    // {"error": "voice cloning is not compiled into this build ..."}.
+    [DllImport(Lib)] public static extern IntPtr tts_cloning_engines();
+    [DllImport(Lib)] public static extern IntPtr tts_clone_consent_spec([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string credentialsJson);
+    [DllImport(Lib)] public static extern IntPtr tts_clone_voice([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string credentialsJson, [MarshalAs(UnmanagedType.LPUTF8Str)] string requestJson);
+    [DllImport(Lib)] public static extern IntPtr tts_poll_clone([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string credentialsJson, [MarshalAs(UnmanagedType.LPUTF8Str)] string jobId);
+    [DllImport(Lib)] public static extern IntPtr tts_delete_clone([MarshalAs(UnmanagedType.LPUTF8Str)] string engineId, [MarshalAs(UnmanagedType.LPUTF8Str)] string credentialsJson, [MarshalAs(UnmanagedType.LPUTF8Str)] string handleJson);
+
     /// <summary>(fraction, stage, userdata) — fires on the installing thread.</summary>
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void InstallProgressNative(double fraction, IntPtr stage, IntPtr userdata);

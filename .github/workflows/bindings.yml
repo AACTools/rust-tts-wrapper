@@ -20,11 +20,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            features: system,cloud
+            features: system,cloud,cloning
           - os: macos-latest
-            features: avsynth,cloud
+            features: avsynth,cloud,cloning
           - os: windows-latest
-            features: sapi,cloud
+            features: sapi,cloud,cloning
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/ci/apt-install-resilient.sh libspeechd-dev libclang-dev
       - name: Build + compile header with -Wall -Wextra -Werror + run
-        run: make -C bindings/c test FEATURES=${{ runner.os == 'macOS' && 'avsynth,cloud' || 'system,cloud' }}
+        run: make -C bindings/c test FEATURES=${{ runner.os == 'macOS' && 'avsynth,cloud,cloning' || 'system,cloud,cloning' }}
 
   node:
     name: Node (${{ matrix.os }})
@@ -69,7 +69,7 @@ jobs:
         run: scripts/ci/apt-install-resilient.sh libspeechd-dev libclang-dev
       - name: Build library
         shell: bash
-        run: cargo build --locked --no-default-features --features ${{ runner.os == 'macOS' && 'avsynth,cloud' || runner.os == 'Windows' && 'sapi,cloud' || 'system,cloud' }}
+        run: cargo build --locked --no-default-features --features ${{ runner.os == 'macOS' && 'avsynth,cloud,cloning' || runner.os == 'Windows' && 'sapi,cloud,cloning' || 'system,cloud,cloning' }}
       - name: npm install + test
         working-directory: bindings/nodejs
         run: |
@@ -95,7 +95,7 @@ jobs:
         run: scripts/ci/apt-install-resilient.sh libspeechd-dev libclang-dev
       - name: Build library (release)
         shell: bash
-        run: cargo build --locked --release --no-default-features --features ${{ runner.os == 'macOS' && 'avsynth,cloud' || runner.os == 'Windows' && 'sapi,cloud' || 'system,cloud' }}
+        run: cargo build --locked --release --no-default-features --features ${{ runner.os == 'macOS' && 'avsynth,cloud,cloning' || runner.os == 'Windows' && 'sapi,cloud,cloning' || 'system,cloud,cloning' }}
       - name: unittest (ABI conformance + GH #68/#69/#73 parity)
         shell: bash
         working-directory: bindings/python
@@ -127,7 +127,7 @@ jobs:
         run: scripts/ci/apt-install-resilient.sh libspeechd-dev libclang-dev
       - name: Build library (release)
         shell: bash
-        run: cargo build --locked --release --no-default-features --features ${{ runner.os == 'Windows' && 'sapi,cloud' || 'system,cloud' }}
+        run: cargo build --locked --release --no-default-features --features ${{ runner.os == 'Windows' && 'sapi,cloud,cloning' || 'system,cloud,cloning' }}
       - name: Set TTS_WRAPPER_LIB
         shell: bash
         run: |
@@ -178,7 +178,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build library (debug)
-        run: cargo build --locked --no-default-features --features avsynth,cloud
+        run: cargo build --locked --no-default-features --features avsynth,cloud,cloning
       - name: Verify vendored header matches include/tts_wrapper.h
         run: diff include/tts_wrapper.h bindings/swift/Sources/CRustTtsWrapper/include/tts_wrapper.h
       - name: swift test

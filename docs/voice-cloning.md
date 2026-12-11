@@ -1,8 +1,19 @@
 # Voice cloning (experimental, `cloning` feature)
 
 Bank a voice once, enroll it with every cloning-capable engine, speak
-it everywhere. Rust-only for now (no FFI); enable with
-`--features cloning`.
+it everywhere. Enable with `--features cloning`.
+
+Hosts that link the shipped library (rather than embedding the crate)
+use the C ABI — `tts_cloning_engines`, `tts_clone_consent_spec`,
+`tts_clone_voice`, `tts_poll_clone`, `tts_delete_clone` — JSON in/out,
+results freed with `tts_free_string`, failures as `{"error": …}`. The
+.NET bindings wrap these as `VoiceCloner` (`CloningEngines`,
+`GetConsentSpec`, `CloneVoice`, `PollClone`, `DeleteClone`). Builds
+without the feature still export the symbols and answer with a
+not-compiled-in error. Request shape: `{name, source (audio file or
+Personal Voice zip), language?, transcript?, consentFile?,
+consentMetadata?}`; outcomes are `{"handle": {...}}` or
+`{"jobId": "..."}` for async engines.
 
 ```rust
 use rust_tts_wrapper::cloning::{create_cloner, CloneOutcome, VoiceCorpus};

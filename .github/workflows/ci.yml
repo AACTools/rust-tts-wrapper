@@ -136,6 +136,11 @@ jobs:
       - name: Run tests
         run: cargo test --locked --no-default-features --features avsynth,cloud
 
+      - name: Clippy + clone FFI tests (cloning feature)
+        run: |
+          cargo clippy --locked --no-default-features --features cloud,cloning -- -D warnings
+          cargo test --locked --no-default-features --features cloud,cloning --lib clone_ffi
+
   mobile-cross-compile:
     # Android + iOS are release platforms now (publish.yml ships .so/.a for
     # them) — catch breakage at PR time. ring/rustls need the NDK clang on

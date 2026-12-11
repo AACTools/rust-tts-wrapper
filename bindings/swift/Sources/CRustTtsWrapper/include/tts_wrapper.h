@@ -735,6 +735,64 @@ extern int32_t avsynth_get_voice(void *handle,
                                  char *lang_buf,
                                  int32_t lang_buf_len);
 
+/**
+ * Engine ids whose cloners this build compiled in, as a JSON array —
+ * `["qwen","elevenlabs","google","azure"]` plus `"qwen3-local"` when that
+ * feature is on.
+ *
+ * Caller frees with [`crate::tts_free_string`].
+ */
+char *tts_cloning_engines(void);
+
+/**
+ * The consent script a gated engine (Google, Azure) needs recorded before
+ * enrolment can start, as `{"script","locale","metadataKeys"}`, or JSON
+ * `null` when the engine enrolls instantly. Ask this before recording so
+ * the user reads the exact words.
+ *
+ * `credentials_json` is the engine's credentials object (same shape
+ * `tts_create` takes). Caller frees with [`crate::tts_free_string`].
+ */
+char *tts_clone_consent_spec(const char *engine_id, const char *credentials_json);
+
+/**
+ * Enroll a voice with a cloning engine.
+ *
+ * `request_json` (camelCase): `name` (required), `source` (required —
+ * path to an audio file, or an Apple Personal Voice "Recordings" zip),
+ * `language` (BCP-47 hint), `transcript` (exact words of `source`; some
+ * engines require it), `consentFile` + `consentMetadata` (required when
+ * [`tts_clone_consent_spec`] returns a spec).
+ *
+ * Returns `{"handle": {...}}` or `{"jobId": "..."}`; poll the latter with
+ * [`tts_poll_clone`]. The handle's `voice_id` is an ordinary voice string:
+ * pass it to `tts_set_voice` (via the engine's normal credentials) to
+ * speak with the cloned voice.
+ *
+ * Caller frees with [`crate::tts_free_string`].
+ */
+char *tts_clone_voice(const char *engine_id,
+                      const char *credentials_json,
+                      const char *request_json);
+
+/**
+ * Poll an asynchronous enrolment (Azure Personal Voice) started by
+ * [`tts_clone_voice`] until it yields a handle or a terminal error.
+ *
+ * Caller frees with [`crate::tts_free_string`].
+ */
+char *tts_poll_clone(const char *engine_id, const char *credentials_json, const char *job_id);
+
+/**
+ * Delete an enrolled voice at the provider (quota hygiene). `handle_json`
+ * is the `{"engine","voice_id","model"}` object a ready outcome returned.
+ *
+ * Caller frees with [`crate::tts_free_string`].
+ */
+char *tts_delete_clone(const char *engine_id,
+                       const char *credentials_json,
+                       const char *handle_json);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

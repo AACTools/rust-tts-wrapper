@@ -156,41 +156,41 @@ jobs:
           # --- Core builds (strict: failures block the release) ---
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "system,cloud"
+            features: "system,cloud,cloning"
             label: "system-cloud-x86_64-linux"
             lib_ext: so
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-linux"
             lib_ext: so
             cross: true
           - target: aarch64-apple-darwin
             os: macos-latest
-            features: "avsynth,cloud"
+            features: "avsynth,cloud,cloning"
             label: "avsynth-cloud-aarch64-macos"
             lib_ext: dylib
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud"
+            features: "sapi,cloud,cloning"
             label: "sapi-cloud-x86_64-windows"
             lib_ext: dll
           - target: aarch64-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud"
+            features: "sapi,cloud,cloning"
             label: "sapi-cloud-aarch64-windows"
             lib_ext: dll
 
           # --- Sherpa-onnx builds (non-blocking: 504 download may fail) ---
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "system,cloud,sherpaonnx,sherpa-g2p"
+            features: "system,cloud,sherpaonnx,sherpa-g2p,cloning"
             label: "system-cloud-sherpaonnx-x86_64-linux"
             lib_ext: so
             allow_failure: true
           - target: aarch64-apple-darwin
             os: macos-latest
-            features: "avsynth,cloud,sherpaonnx,sherpa-g2p"
+            features: "avsynth,cloud,sherpaonnx,sherpa-g2p,cloning"
             label: "avsynth-cloud-sherpaonnx-aarch64-macos"
             lib_ext: dylib
             allow_failure: true
@@ -216,7 +216,7 @@ jobs:
             # failure must block the release rather than shipping without it.
           - target: i686-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud,sherpaonnx"
+            features: "sapi,cloud,sherpaonnx,cloning"
             label: "sapi-cloud-sherpaonnx-i686-windows"
             lib_ext: dll
 
@@ -226,7 +226,7 @@ jobs:
           # src/floravox_engine.rs) ---
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "system,cloud,floravox"
+            features: "system,cloud,floravox,cloning"
             label: "system-cloud-floravox-x86_64-linux"
             lib_ext: so
             allow_failure: true
@@ -243,13 +243,13 @@ jobs:
             engine_artifact: engine-libs-macos-arm64
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud,floravox,floravox-lexicons"
+            features: "sapi,cloud,floravox,floravox-lexicons,cloning"
             label: "sapi-cloud-floravox-x86_64-windows"
             lib_ext: dll
             allow_failure: true
           - target: aarch64-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud,floravox,floravox-lexicons"
+            features: "sapi,cloud,floravox,floravox-lexicons,cloning"
             label: "sapi-cloud-floravox-aarch64-windows"
             lib_ext: dll
             allow_failure: true
@@ -259,25 +259,25 @@ jobs:
           # against the NDK clang. API 24+ (Android 7.0) floor.
           - target: aarch64-linux-android
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-linux-android"
             lib_ext: so
             android: true
           - target: armv7-linux-androideabi
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-armv7-linux-android"
             lib_ext: so
             android: true
           - target: x86_64-linux-android
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-x86_64-linux-android"
             lib_ext: so
             android: true
           - target: i686-linux-android
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-i686-linux-android"
             lib_ext: so
             android: true
@@ -285,13 +285,13 @@ jobs:
           # --- Mobile: iOS (staticlib; App Store forbids dylibs) ---
           - target: aarch64-apple-ios
             os: macos-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-apple-ios"
             lib_ext: a
             ios: true
           - target: aarch64-apple-ios-sim
             os: macos-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-apple-ios-sim"
             lib_ext: a
             ios: true
@@ -303,28 +303,28 @@ jobs:
           # runtime. ---
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-x86_64-linux"
             lib_ext: so
           # Intel Macs: no ort prebuilt — onnxruntime loads at runtime.
           - target: aarch64-apple-darwin
             os: macos-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-macos"
             lib_ext: dylib
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-x86_64-windows"
             lib_ext: dll
           - target: aarch64-pc-windows-msvc
             os: windows-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-aarch64-windows"
             lib_ext: dll
           - target: i686-pc-windows-msvc
             os: windows-latest
-            features: "cloud"
+            features: "cloud,cloning"
             label: "cloud-i686-windows"
             lib_ext: dll
     runs-on: ${{ matrix.os }}
