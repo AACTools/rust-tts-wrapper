@@ -73,13 +73,13 @@ pub mod omnivoice_stream;
 #[cfg(feature = "ssml-expand")]
 pub mod ssml_expand;
 
+pub mod clone_ffi;
 /// Voice cloning: bank a voice once (Personal Voice export / LJSpeech
 /// corpus), enroll it with cloning-capable engines, speak it everywhere.
 /// Enable the `cloning` feature; embedding hosts use this module directly,
 /// linked hosts use the `tts_clone_*` C ABI in [`clone_ffi`].
 #[cfg(feature = "cloning")]
 pub mod cloning;
-pub mod clone_ffi;
 #[cfg(any(feature = "cloud", feature = "cloud-core"))]
 mod cloud_engine;
 

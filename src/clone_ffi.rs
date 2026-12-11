@@ -88,7 +88,10 @@ pub extern "C" fn tts_clone_consent_spec(
     catch_unwind(AssertUnwindSafe(|| {
         #[cfg(feature = "cloning")]
         {
-            json_result(imp::consent_spec(&read_str(engine_id), &read_str(credentials_json)))
+            json_result(imp::consent_spec(
+                &read_str(engine_id),
+                &read_str(credentials_json),
+            ))
         }
         #[cfg(not(feature = "cloning"))]
         {
@@ -204,7 +207,10 @@ mod imp {
     use std::collections::HashMap;
     use std::path::Path;
 
-    fn cloner(engine: &str, credentials_json: &str) -> Result<std::sync::Arc<dyn crate::cloning::VoiceCloning>, String> {
+    fn cloner(
+        engine: &str,
+        credentials_json: &str,
+    ) -> Result<std::sync::Arc<dyn crate::cloning::VoiceCloning>, String> {
         create_cloner(engine, credentials_json).ok_or_else(|| {
             format!("could not open cloning engine '{engine}' (unknown engine, or cloning not compiled in)")
         })
@@ -268,8 +274,7 @@ mod imp {
             identity.name.clone_from(&name);
             identity
         } else {
-            let mut clip =
-                AudioClip::from_audio_file(&source).map_err(|e| e.to_string())?;
+            let mut clip = AudioClip::from_audio_file(&source).map_err(|e| e.to_string())?;
             if let Some(transcript) = request
                 .transcript
                 .as_deref()
@@ -289,10 +294,11 @@ mod imp {
                 .consent_file
                 .clone()
                 .ok_or("Choose a recording of the consent script.")?;
-            let clip =
-                AudioClip::from_audio_file(&consent_path).map_err(|e| e.to_string())?;
+            let clip = AudioClip::from_audio_file(&consent_path).map_err(|e| e.to_string())?;
             let mut metadata = request.consent_metadata.clone().unwrap_or_default();
-            metadata.entry("locale".into()).or_insert_with(|| locale.to_string());
+            metadata
+                .entry("locale".into())
+                .or_insert_with(|| locale.to_string());
             metadata
                 .entry("language_code".into())
                 .or_insert_with(|| language.clone().unwrap_or_else(|| locale.to_string()));
@@ -320,11 +326,11 @@ mod imp {
             .map(|spec| (spec.locale, engine.to_string()));
         let identity = build_identity(
             &request,
-            consent.as_ref().map(|(locale, eng)| (locale.as_str(), eng.as_str())),
+            consent
+                .as_ref()
+                .map(|(locale, eng)| (locale.as_str(), eng.as_str())),
         )?;
-        let outcome = cloner
-            .clone_voice(&identity)
-            .map_err(|e| e.to_string())?;
+        let outcome = cloner.clone_voice(&identity).map_err(|e| e.to_string())?;
         Ok(outcome_json(outcome))
     }
 
@@ -337,9 +343,7 @@ mod imp {
             return Err("Missing job identifier.".into());
         }
         let cloner = cloner(engine, credentials_json)?;
-        let outcome = cloner
-            .poll_clone(job_id)
-            .map_err(|e| e.to_string())?;
+        let outcome = cloner.poll_clone(job_id).map_err(|e| e.to_string())?;
         Ok(outcome_json(outcome))
     }
 
@@ -348,12 +352,9 @@ mod imp {
         credentials_json: &str,
         handle_json: &str,
     ) -> Result<Value, String> {
-        let handle: CloneHandle =
-            serde_json::from_str(handle_json).map_err(|e| e.to_string())?;
+        let handle: CloneHandle = serde_json::from_str(handle_json).map_err(|e| e.to_string())?;
         let cloner = cloner(engine, credentials_json)?;
-        cloner
-            .delete_cloned(&handle)
-            .map_err(|e| e.to_string())?;
+        cloner.delete_cloned(&handle).map_err(|e| e.to_string())?;
         Ok(json!({ "deleted": true }))
     }
 
@@ -386,10 +387,8 @@ mod imp {
         }
 
         fn write_temp_wav(tag: &str) -> std::path::PathBuf {
-            let path = std::env::temp_dir().join(format!(
-                "vg-clone-ffi-{tag}-{}.wav",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("vg-clone-ffi-{tag}-{}.wav", std::process::id()));
             std::fs::write(&path, wav_bytes()).expect("write temp wav");
             path
         }
@@ -463,8 +462,7 @@ mod imp {
             let consent = write_temp_wav("consent");
             let mut req = request(&clip);
             req.consent_file = Some(consent.to_string_lossy().into_owned());
-            let identity =
-                build_identity(&req, Some(("en-US", "azure"))).expect("identity");
+            let identity = build_identity(&req, Some(("en-US", "azure"))).expect("identity");
             let _ = std::fs::remove_file(&clip);
             let _ = std::fs::remove_file(&consent);
 
@@ -520,7 +518,9 @@ mod ffi_tests {
                 assert!(ids.contains(&expected), "{expected} in {ids:?}");
             }
         } else {
-            assert!(value["error"].as_str().is_some_and(|e| e.contains("cloning")));
+            assert!(value["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("cloning")));
         }
     }
 
