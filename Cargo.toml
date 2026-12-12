@@ -61,7 +61,7 @@ pocket-timing = ["dep:ort", "dep:hound", "dep:floravox-ssml", "speechmarkdown", 
 # Word-level forced alignment (#109): the MMS wav2vec2-CTC aligner via
 # ort + the pure Viterbi core in word_aligner.rs. Model weights are
 # CC-BY-NC 4.0 (an optional, separately-fetched artifact).
-word-align = ["dep:ort", "dep:hound"]
+word-align = ["dep:ort", "dep:hound", "dep:unicode-normalization"]
 # ByT5 P2G respeller shares the ort machinery (encoder + decoder sessions)
 byt5-p2g = ["dep:ort"]
 # SSML <phoneme> → P2G transform middleware
