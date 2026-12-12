@@ -41,10 +41,10 @@ jobs:
       - name: Run tests
         run: cargo test --locked --no-default-features --features system,cloud
 
-      - name: Clippy + test (eSpeak NG)
+      - name: Clippy + test (optional desktop engines)
         run: |
-          cargo clippy --locked --no-default-features --features espeak-ng -- -D warnings
-          cargo test --locked --no-default-features --features espeak-ng --lib
+          cargo clippy --locked --no-default-features --features espeak-ng,googletrans -- -D warnings
+          cargo test --locked --no-default-features --features espeak-ng,googletrans --lib
 
       - name: Build cloud-only
         run: cargo build --locked --no-default-features --features cloud

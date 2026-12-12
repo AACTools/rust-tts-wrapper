@@ -352,12 +352,17 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 .note("Boundary offsets are UTF-16 code units (ISpVoice events)"),
         )),
 
+        "googletrans" => Some((
+            vec![],
+            EngineCapabilityInfo::new(true, false, false, true, false, true, true, true)
+                .note("Undocumented consumer endpoint; language options, estimated word timing and chunked audio"),
+        )),
         "espeak-ng" => Some((
             vec![
                 SetupField::file("executablePath", "eSpeak NG Rust executable"),
                 SetupField::directory("dataPath", "eSpeak NG data directory"),
             ],
-            EngineCapabilityInfo::new(true, true, true, false, false, false, false, false)
+            EngineCapabilityInfo::new(true, true, true, true, true, false, false, false)
                 .note("Requires a separately installed espeak-ng-rs executable and voice data; buffered audio only"),
         )),
 
