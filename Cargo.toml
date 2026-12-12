@@ -66,6 +66,11 @@ word-align = ["dep:ort", "dep:hound"]
 byt5-p2g = ["dep:ort"]
 # SSML <phoneme> → P2G transform middleware
 ssml-phoneme = ["byt5-p2g", "ssml-expand"]
+# Phonon TTS (gradium-ai/xn-ptts, pure-Rust runtime on xn): the lightest
+# engine we ship. Code MIT OR Apache-2.0; the English 31m model is
+# Apache-2.0, the 15-language 40m models are CC-BY-NC 4.0 (user-supplied
+# artifacts) and voices carry their own terms — see docs/engines.md.
+phonon = ["dep:ptts"]
 
 # wrapper-level <say-as> expansion (characters/cardinal/ordinal/date/
 # time/currency/telephone -> spoken words) for engines without native
@@ -179,6 +184,10 @@ sherpa-onnx = { version = "=2.0.1", optional = true }
 # any future feature unification (e.g. floravox-core's api-27) would
 # flip it on silently -- so we opt in and pin.
 ort = { version = "=2.0.0-rc.14", optional = true, default-features = false, features = ["std", "download-binaries", "ndarray", "tls-native", "api-22"] }
+# Phonon TTS runtime (#175): pure Rust on the xn tensor runtime. `hf`
+# is the Hugging Face JSON tokenizer the checkpoints ship; no `hub`
+# (the model is a user-supplied local folder).
+ptts = { version = "0.8", optional = true, default-features = false, features = ["hf"] }
 hound = { version = "3", optional = true }
 floravox-ssml = { version = "0.8.8", optional = true }
 # The model registry as typed data (canonical: AACTools/sherpa-onnx-tts-models).

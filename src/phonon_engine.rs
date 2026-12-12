@@ -1,0 +1,447 @@
+//! Phonon TTS engine (gradium-ai/xn-ptts, crate `ptts`) behind the
+//! [`TtsEngine`] trait: pure-Rust on-device synthesis with
+//! native frame-by-frame streaming.
+//!
+//! Phonon is built on the same Kyutai Pocket TTS lineage as our
+//! `pocket` engine, on the `xn` tensor runtime instead of `ort`. It is
+//! the lightest engine we ship: 31m/40m params, q8 weights ~65-75 MB,
+//! ~95 MB on an iPhone, 20-40x realtime on Apple silicon and 2.3x on a
+//! Raspberry Pi 5, with sub-20 ms time-to-first-audio.
+//!
+//! # Licensing (documented, optional)
+//! The code is MIT OR Apache-2.0 and the English Phonon 31m model is
+//! Apache-2.0, but **Phonon 40m (the 15-language models) is
+//! CC-BY-NC 4.0** (non-commercial) and voices carry their own terms.
+//! The engine is an opt-in feature; the MODEL is a user-supplied
+//! artifact (like the MMS aligner), so what ships in the binaries is
+//! the code, and the user's choice of model decides the terms. See
+//! `docs/engines.md` and the release notices.
+//!
+//! # What this engine supports
+//! Plain text, streaming audio (native), voice selection, per-call
+//! language normalization, temperature/seed sampling, volume as PCM
+//! gain. NOT supported (the model has no API): SSML (stripped/expanded
+//! like omnivoice), word events (estimated from the delivered audio;
+//! the `word-align` middleware can upgrade them), marks, rate, pitch,
+//! pause/resume.
+
+use crate::engine::{OnAudioCallback, OnBoundaryCallback, OnMarkCallback, TtsEngine};
+use crate::types::{TtsError, TtsResult, Voice};
+use ptts::checkpoint::{Checkpoint, ResolveOptions};
+use ptts::preprocess::Lang;
+use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+/// Construction and per-engine parameters for [`PhononEngine`].
+#[derive(Clone, Debug)]
+pub struct PhononParams {
+    /// The checkpoint folder (config.json, tokenizer.json, weights,
+    /// voices/).
+    pub model_path: String,
+    /// Default voice name (one of the checkpoint's registered voices).
+    pub voice: Option<String>,
+    /// Text-normalization language (BCP-47 or the model code; default
+    /// `"en"`; `"none"` disables normalization).
+    pub language: String,
+    /// Weight quantization override: `f32`, `q8` (default when the file
+    /// exists), `q8_1`, `q8k`, `q6k`, `q5_0`, `q5_1`. Empty = auto.
+    pub quant: String,
+    /// Sampling temperature (None = the model default).
+    pub temperature: Option<f32>,
+    /// Sampling seed (None = the model default).
+    pub seed: Option<u64>,
+    /// Extra voice file (`.safetensors` from the voice catalog or
+    /// Gradium Studio): registered under its file stem and usable as a
+    /// voice. NOTE: the released checkpoints ship NO speaker encoder,
+    /// so cloning from raw audio is not supported by them — a voice
+    /// FILE is the way to bring a voice.
+    pub voice_file: Option<String>,
+}
+
+impl Default for PhononParams {
+    fn default() -> Self {
+        Self {
+            model_path: String::new(),
+            voice: None,
+            language: "en".to_string(),
+            quant: String::new(),
+            temperature: None,
+            seed: None,
+            voice_file: None,
+        }
+    }
+}
+
+/// Phonon TTS engine: a loaded checkpoint behind a mutex (its calls
+/// block and run one at a time, per the runtime's contract).
+pub struct PhononEngine {
+    synth: Mutex<Synth>,
+    params: PhononParams,
+    /// Cooperative stop: the stream loop checks it between chunks and
+    /// drops the SpeechStream, which ends generation.
+    stop_requested: AtomicBool,
+}
+
+#[allow(clippy::missing_fields_in_debug)] // the Synth is opaque (no Debug)
+impl std::fmt::Debug for PhononEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhononEngine")
+            .field("params", &self.params)
+            .field(
+                "stop_requested",
+                &self.stop_requested.load(Ordering::Relaxed),
+            )
+            .finish()
+    }
+}
+
+/// Map a BCP-47 tag (or bare language code) to the model's
+/// normalization language. `None` = the model has no normalizer for
+/// it (falls back to OFF, text as written).
+fn lang_for(tag: &str) -> Option<Lang> {
+    let primary = tag
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    Some(match primary.as_str() {
+        "en" => Lang::En,
+        "fr" => Lang::Fr,
+        "de" => Lang::De,
+        "es" => Lang::Es,
+        "pt" => Lang::Pt,
+        "ar" => Lang::Ar,
+        "hi" => Lang::Hi,
+        "ko" => Lang::Ko,
+        "pl" => Lang::Pl,
+        "sv" => Lang::Sv,
+        "fi" => Lang::Fi,
+        "no" | "nb" | "nn" => Lang::No,
+        "it" => Lang::It,
+        "nl" => Lang::Nl,
+        "ja" => Lang::Ja,
+        _ => return None,
+    })
+}
+
+/// The quantization credential → Quant, else auto-detect from the files
+/// present (q8 GGUF preferred when both exist, matching the runtime).
+fn resolve_quant(dir: &std::path::Path, cred: &str) -> Quant {
+    match cred.trim().to_ascii_lowercase().as_str() {
+        "f32" => return Quant::F32,
+        "q8" | "q8_0" => return Quant::Q80,
+        "q8_1" => return Quant::Q81,
+        "q8k" | "q8_k" => return Quant::Q8k,
+        "q6k" | "q6_k" => return Quant::Q6k,
+        "q5_0" | "q50" => return Quant::Q50,
+        "q5_1" | "q51" => return Quant::Q51,
+        _ => {}
+    }
+    if dir.join("model.q8.gguf").is_file() {
+        Quant::Q80
+    } else {
+        Quant::F32
+    }
+}
+
+/// ISO 639-3 for the languages Phonon normalizes (the 15 the model
+/// supports), else the primary subtag unchanged.
+fn iso639_3_for(tag: &str) -> String {
+    let primary = tag
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "en" => "eng",
+        "fr" => "fra",
+        "de" => "deu",
+        "es" => "spa",
+        "pt" => "por",
+        "ar" => "ara",
+        "hi" => "hin",
+        "ko" => "kor",
+        "pl" => "pol",
+        "sv" => "swe",
+        "fi" => "fin",
+        "no" | "nb" | "nn" => "nor",
+        "it" => "ita",
+        "nl" => "nld",
+        "ja" => "jpn",
+        other => other,
+    }
+    .to_string()
+}
+
+impl PhononEngine {
+    /// Create the engine: load the checkpoint (the slow call) and build
+    /// the synthesizer.
+    ///
+    /// # Errors
+    /// When `model_path` is empty/missing or the runtime fails to load
+    /// the checkpoint.
+    pub fn new(params: PhononParams) -> TtsResult<Self> {
+        if params.model_path.is_empty() {
+            return Err(TtsError("phonon: modelPath is required".into()));
+        }
+        let dir = PathBuf::from(&params.model_path);
+        let quant = resolve_quant(&dir, &params.quant);
+        let checkpoint = Checkpoint::resolve(
+            &dir,
+            ResolveOptions {
+                quant,
+                weights: None,
+            },
+        )
+        .map_err(|e| TtsError(format!("phonon: load {}: {e}", dir.display())))?;
+        let normalize = if params.language == "none" {
+            ptts::preprocess::Normalize::OFF
+        } else {
+            lang_for(&params.language).map_or(ptts::preprocess::Normalize::OFF, Into::into)
+        };
+        let mut builder = checkpoint.builder(normalize).device(DeviceKind::Cpu);
+        if let Some(v) = params.voice.as_deref().filter(|v| !v.is_empty()) {
+            builder = builder.voice(v);
+        }
+        if let Some(temp) = params.temperature {
+            builder = builder.temperature(temp);
+        }
+        if let Some(seed) = params.seed {
+            builder = builder.seed(seed);
+        }
+        let mut synth = builder
+            .build()
+            .map_err(|e| TtsError(format!("phonon: build synthesizer: {e}")))?;
+        checkpoint.register_voices(&mut synth);
+        if let Some(path) = params.voice_file.as_deref().filter(|p| !p.is_empty()) {
+            let path = std::path::Path::new(path);
+            let stem = path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("custom")
+                .to_string();
+            if synth.voices().contains(&stem) {
+                eprintln!(
+                    "phonon: voice file {} registers as '{stem}', replacing the checkpoint voice of that name",
+                    path.display()
+                );
+            }
+            synth
+                .add_voice_file(&stem, path)
+                .map_err(|e| TtsError(format!("phonon: add voice file {}: {e}", path.display())))?;
+        }
+        Ok(Self {
+            synth: Mutex::new(synth),
+            params,
+            stop_requested: AtomicBool::new(false),
+        })
+    }
+
+    /// Per-call speech options: the `voice` arg wins, else the configured
+    /// default voice.
+    fn options(&self, voice: Option<&str>) -> SpeechOptions {
+        let mut opts = SpeechOptions::default();
+        if let Some(v) = voice.filter(|v| !v.is_empty() && *v != "default").or(self
+            .params
+            .voice
+            .as_deref()
+            .filter(|v| !v.is_empty()))
+        {
+            opts.voice = Some(v.to_string());
+        }
+        opts
+    }
+}
+
+impl TtsEngine for PhononEngine {
+    #[allow(clippy::too_many_arguments)]
+    fn speak(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        _pitch: f32,
+        volume: f32,
+        mut on_audio: Option<OnAudioCallback>,
+        on_boundary: Option<OnBoundaryCallback>,
+        _on_mark: Option<OnMarkCallback>,
+    ) -> TtsResult<()> {
+        // SSML: the model has no parser. Reuse the engines' derivation
+        // (expand <speak> input under ssml-expand, strip otherwise).
+        let plain = if text.trim_start().to_lowercase().starts_with("<speak") {
+            #[cfg(feature = "ssml-expand")]
+            {
+                crate::ssml_expand::expand_ssml_to_text(text)
+                    .unwrap_or_else(|| crate::engine::strip_ssml_to_text(text))
+            }
+            #[cfg(not(feature = "ssml-expand"))]
+            {
+                crate::engine::strip_ssml_to_text(text)
+            }
+        } else {
+            text.to_string()
+        };
+
+        let gain = volume.clamp(0.0, 4.0);
+        let opts = self.options(voice);
+
+        let mut delivered = 0usize; // f32 samples
+        {
+            let synth = self.synth.lock().unwrap_or_else(PoisonError::into_inner);
+            // Reset INSIDE the lock: a second speak blocked on the mutex
+            // must not clear a stop requested for the utterance in
+            // flight (loop-review finding).
+            self.stop_requested.store(false, Ordering::Relaxed);
+            let stream = synth
+                .stream_with(&plain, &opts)
+                .map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
+            for chunk in stream {
+                if self.stop_requested.load(Ordering::Relaxed) {
+                    break; // dropping the stream ends generation
+                }
+                let samples =
+                    chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
+                delivered += samples.len();
+                if let Some(cb) = on_audio.as_mut() {
+                    // f32 -> PCM16 LE, with the volume gain.
+                    let mut bytes = Vec::with_capacity(samples.len() * 2);
+                    for s in &samples {
+                        let v = (s * gain).clamp(-1.0, 1.0);
+                        #[allow(clippy::cast_possible_truncation)]
+                        let pcm = (v * 32_767.0) as i16;
+                        bytes.extend_from_slice(&pcm.to_le_bytes());
+                    }
+                    cb(&bytes);
+                }
+            }
+        }
+
+        // No native timings: duration-anchored estimates over what was
+        // delivered (the word-align middleware can make these real).
+        if let Some(cb) = on_boundary {
+            // sample counts and ms offsets are far below f32 precision.
+            #[allow(clippy::cast_precision_loss)]
+            let total_secs = delivered as f32 / 24_000.0;
+            if total_secs > 0.0 {
+                let boundaries = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
+                for b in &boundaries {
+                    #[allow(clippy::cast_precision_loss)]
+                    let start = b.offset as f32 / 1000.0;
+                    #[allow(clippy::cast_precision_loss)]
+                    let end = (b.offset + b.duration) as f32 / 1000.0;
+                    cb(&b.text, start, end, -1, -1, true);
+                }
+            }
+        }
+        // `rate` is not applied: the model has no rate control and
+        // resampling would mangle prosody (documented).
+        let _ = rate;
+        Ok(())
+    }
+
+    fn speak_sync(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+        on_audio: Option<OnAudioCallback>,
+        on_boundary: Option<OnBoundaryCallback>,
+        on_mark: Option<OnMarkCallback>,
+    ) -> TtsResult<()> {
+        // The runtime's calls are blocking already.
+        self.speak(
+            text,
+            voice,
+            rate,
+            pitch,
+            volume,
+            on_audio,
+            on_boundary,
+            on_mark,
+        )
+    }
+
+    fn stop(&self) -> TtsResult<()> {
+        self.stop_requested.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn get_voices(&self) -> TtsResult<Vec<Voice>> {
+        let synth = self.synth.lock().unwrap_or_else(PoisonError::into_inner);
+        let names = synth.voices();
+        // The voice files are language-agnostic (one checkpoint speaks
+        // what its model supports); the tag is the configured
+        // normalization language.
+        let bcp47 = self.params.language.clone();
+        let display = if bcp47.is_empty() {
+            String::new()
+        } else {
+            crate::types::locale_display_name(&bcp47)
+        };
+        Ok(names
+            .into_iter()
+            .map(|name| Voice {
+                id: name.clone(),
+                name,
+                gender: crate::types::Gender::Unknown,
+                provider: "phonon".to_string(),
+                language_codes: vec![crate::types::LanguageCode {
+                    bcp47: bcp47.clone(),
+                    iso639_3: iso639_3_for(&bcp47),
+                    display: display.clone(),
+                }],
+            })
+            .collect())
+    }
+
+    fn engine_id(&self) -> &'static str {
+        "phonon"
+    }
+
+    fn check_credentials_status(&self) -> TtsResult<crate::engine::CredentialCheck> {
+        // Local engine: the checkpoint loaded at construction.
+        Ok(crate::engine::CredentialCheck::Verified)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_default() {
+        let p = PhononParams::default();
+        assert_eq!(p.language, "en");
+        assert!(p.model_path.is_empty(), "no default model path");
+        assert!(p.voice.is_none());
+        assert_eq!(p.quant, "");
+        let _ = p.temperature;
+    }
+
+    #[test]
+    fn engine_new_requires_model_path() {
+        assert!(PhononEngine::new(PhononParams::default()).is_err());
+    }
+
+    #[test]
+    fn language_mapping() {
+        assert!(matches!(lang_for("en"), Some(Lang::En)));
+        assert!(matches!(lang_for("de-DE"), Some(Lang::De)));
+        assert!(matches!(lang_for("pt-BR"), Some(Lang::Pt)));
+        assert!(matches!(lang_for("nb-NO"), Some(Lang::No)));
+        assert!(lang_for("xx").is_none());
+    }
+
+    #[test]
+    fn quant_resolution() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // No q8 file: f32 default; explicit credential wins.
+        assert!(matches!(resolve_quant(tmp.path(), ""), Quant::F32));
+        assert!(matches!(resolve_quant(tmp.path(), "q8"), Quant::Q80));
+        assert!(matches!(resolve_quant(tmp.path(), "q6k"), Quant::Q6k));
+    }
+}

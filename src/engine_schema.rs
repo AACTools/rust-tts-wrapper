@@ -404,6 +404,34 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                       the advertised language list comes from the runtime's own table (GH #64)",
             ),
         )),
+        "phonon" => Some((
+            vec![
+                SetupField::directory("modelPath", "Checkpoint folder")
+                    .required()
+                    .help("config.json, tokenizer.json, weights, voices/ (Phonon 31m from HF gradium/phonon-31m-en)"),
+                SetupField::text("voice", "Voice")
+                    .help("A registered voice name; empty = the checkpoint default"),
+                SetupField::text("language", "Language")
+                    .help("en fr de es pt ar hi ko pl sv fi no it nl ja (or none); default en"),
+                SetupField::text("quant", "Weight quantization")
+                    .help("f32, q8, q8_1, q8k, q6k, q5_0, q5_1; empty = auto (q8 GGUF if present)"),
+                SetupField::number("temperature", "Temperature"),
+                SetupField::number("seed", "Seed"),
+                SetupField::file("voiceFile", "Extra voice file")
+                    .help("A .safetensors voice from the Phonon voice catalog or Gradium Studio (registered under its file stem)"),
+                SetupField::file("wordAligner", "MMS aligner ONNX")
+                    .help("Optional (word-align feature): real word boundaries via CTC forced alignment"),
+                SetupField::directory("p2gModel", "ByT5 P2G model dir")
+                    .help("Optional (ssml-phoneme feature): respell <phoneme> IPA as text; a directory with encoder_model.onnx + decoder_model.onnx"),
+                SetupField::text("p2gLang", "P2G language tag")
+                    .help("Optional: the ByT5 model tag (e.g. eng-US); default = the engine's language"),
+            ],
+            EngineCapabilityInfo::new(false, false, true, true, false, false, false, true).note(
+                "Native streaming (very low latency); no SSML parser, marks, rate or pitch (rate/pitch ignored, volume is PCM gain); \
+                 word timings estimated unless the word-align middleware is configured; IPA <phoneme> via the P2G middleware when p2gModel is set. \
+                 ENGLISH 31m MODEL: Apache-2.0; the 15-language 40m models are CC-BY-NC 4.0 (non-commercial) and voices have their own terms",
+            ),
+        )),
         "floravox" => Some((
             vec![
                 SetupField::directory("modelsDir", "Models directory"),

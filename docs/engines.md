@@ -16,6 +16,7 @@ build contains.
 | OmniVoice local | Local (omnivoice.cpp, GGML, 646 languages) | Model + codec GGUFs (+ lib via `OMNIVOICE_LIB`) | After generation | Runtime language table | Estimated | Stripped |
 | floravox | Local (piper/MMS/Matcha/Kokoro ONNX — ~1,100 languages) | Model dir | Streamed (per segment) | Filesystem scan | **Measured** (patched) / student / estimated | Native SSML |
 | Pocket (Kyutai) | Local (phoneme ONNX bundle + donor wav) | Bundle dir | Frame-by-frame | Reference wav | **Measured** (attention tap) | Native SSML + IPA |
+| Phonon (Gradium) | Local (pure-Rust `ptts` runtime) | Checkpoint dir | **Native** (frame-by-frame, <20 ms TTFB) | Registered voices | Estimated (aligner-capable) | Stripped |
 | Azure | Cloud | Key + Region | Real-time (WS) / streamed (REST) | API | **Real** (WS) | Platform-aware |
 | Microsoft Edge (Read Aloud) | Cloud | **None** (free) | Real-time (WS) | API | **Real** (WS) | Platform-aware |
 | Google Cloud | Cloud | API key | After response | API | **Real** (v1beta1 timepoints) | Platform-aware |
@@ -80,6 +81,7 @@ Omit `modelPath` to use the default install dir
 (`~/.rust-tts-wrapper/sherpaonnx`, relocatable via `TTS_MODELS_DIR`).
 | qwen3-local | `modelsDir` (required), `threads`, `temperature`, `topK`, `maxTokens`, `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
 | omnivoice-local | `modelPath`, `codecPath` (required GGUFs), `numSteps`, `seed`, `instruct`, `device`, `language`, `wordAligner` (opt-in, `word-align` feature), `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
+| phonon | `modelPath` (required checkpoint folder), `voice`, `language`, `quant`, `temperature`, `seed`, `voiceFile`, `wordAligner`, `p2gModel`, `p2gLang` (wordAligner/p2gModel/p2gLang are opt-in, like omnivoice) |
 | floravox | `modelsDir`, `modelId`, `misaki`, `chars`, `speaker` |
 | pocket | `bundleDir`, `reference` |
 
@@ -271,6 +273,38 @@ credential overrides the language tag (defaults to the engine's first
 voice's language). Respelling is inherently lossy — homophones exist
 — and shipped as a best-effort tier; the model card's held-out
 measurements are the quality record.
+
+### phonon (Gradium Phonon TTS)
+
+[Phonon](https://github.com/gradium-ai/xn-ptts) (`ptts` crate, pure Rust
+on the xn runtime) is the lightest engine we ship: 31m/40m parameters,
+q8 weights 65–75 MB, ~95 MB on an iPhone, 20–40× realtime on Apple
+silicon and 2.3× on a Raspberry Pi 5, with native frame-by-frame
+streaming (sub-20 ms time to first audio). It descends from Kyutai's
+Pocket TTS, like our `pocket` engine. Enable with `--features phonon`.
+
+`modelPath` is a checkpoint folder (`config.json`, `tokenizer.json`,
+`model.q8.gguf` or `model.safetensors`, `voices/`). `quant` picks the
+weights (`f32`, `q8`, …; empty = auto: the q8 GGUF when present).
+`language` selects text normalization (`en fr de es pt ar hi ko pl sv
+fi no it nl ja`, or `none`; default `en`), `voice` a registered voice,
+and `temperature`/`seed` the sampling. Build consumers with
+`--release` for synthesis (debug builds are ~10× slower).
+
+Supported: plain text, streaming audio, voices, per-call language,
+temperature/seed, volume as PCM gain. **Not** supported (the model has
+no API): SSML (stripped/expanded like omnivoice), word events
+(estimated from the delivered audio; the `word-align` middleware can
+make them real), marks, rate, pitch, pause/resume.
+
+**Licensing** (optional engine, user-supplied model): the code is
+MIT OR Apache-2.0; the English Phonon 31m model is Apache-2.0, but
+**Phonon 40m (the 15-language models) is CC-BY-NC 4.0
+(non-commercial)** and voices carry their own terms. If you
+redistribute a build that bundles a 40m model, you are distributing
+CC-BY-NC material: credit Gradium, link the licence, say what you
+changed. Commercial products should ship the 31m English model or
+obtain their own licence.
 
 ### floravox
 

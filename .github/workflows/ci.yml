@@ -81,6 +81,8 @@ jobs:
             repo: ServeurpersoCom/omnivoice.cpp
             build_flags: "-DGGML_BLAS=ON -DOMNIVOICE_SHARED=ON"
             env_var: OMNIVOICE_LIB
+          - engine: phonon
+            repo: none
           - engine: pocket-timing
             repo: none
             build_flags: ""
@@ -91,12 +93,13 @@ jobs:
         with:
           components: clippy
 
-      # pocket-timing has no external library (ort downloads prebuilts)
-      - name: Clippy + test (pocket-timing)
-        if: matrix.engine == 'pocket-timing'
+      # pocket-timing and phonon have no external library (ort
+      # downloads prebuilts; ptts is a pure-Rust crate dependency)
+      - name: Clippy + test (pocket-timing, phonon)
+        if: matrix.engine == 'pocket-timing' || matrix.engine == 'phonon'
         run: |
-          cargo clippy --locked --no-default-features --features pocket-timing -- -D warnings
-          cargo test --locked --no-default-features --features pocket-timing --lib
+          cargo clippy --locked --no-default-features --features ${{ matrix.engine }} -- -D warnings
+          cargo test --locked --no-default-features --features ${{ matrix.engine }} --lib
 
       - name: Build runtime library
         if: matrix.repo != 'none'

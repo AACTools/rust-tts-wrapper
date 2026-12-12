@@ -26,6 +26,7 @@ COMBOS=(
     "cloning"
     "floravox"
     "pocket-timing"
+    "phonon"              # pure-Rust ptts runtime — no external lib
     "omnivoice-local"     # #151: links the dev stub (scripts/dev-stubs)
                           # so the combo runs without a locally built
                           # runtime — CI builds the real one; catching

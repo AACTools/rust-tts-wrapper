@@ -27,7 +27,7 @@ use crate::word_aligner::{forced_align, merge_repeats, word_spans, WordSpan};
 use ort::session::Session;
 use ort::value::Tensor;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// The fixed CTC vocabulary of the MMS uroman aligner (31 entries, in
 /// index order — `dictionary.txt` of the model).
@@ -42,7 +42,7 @@ pub(crate) const BLANK: usize = 0;
 /// The aligner session: loaded once, reused per utterance. `run`
 /// needs `&mut` in ort rc.14, so the session sits behind a mutex.
 pub struct WordAligner {
-    _env: Arc<ort::environment::Environment>,
+    _env: &'static ort::environment::Environment,
     session: Mutex<Session>,
 }
 
@@ -83,8 +83,8 @@ impl WordAligner {
         fn err<E: std::fmt::Display>(e: E) -> String {
             e.to_string()
         }
-        let env = Arc::new(ort::init().build().map_err(|e| format!("ort env: {e}"))?);
-        let session = Session::builder(&env)
+        let env: &'static ort::environment::Environment = crate::ort_shared::env()?;
+        let session = Session::builder(env)
             .map_err(err)?
             .with_intra_threads(4)
             .map_err(err)?

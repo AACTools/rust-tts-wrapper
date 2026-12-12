@@ -55,6 +55,12 @@ mod bcp_audit;
 pub mod boundaries;
 #[cfg(feature = "byt5-p2g")]
 pub mod byt5_p2g;
+#[cfg(any(
+    feature = "pocket-timing",
+    feature = "word-align",
+    feature = "byt5-p2g"
+))]
+pub(crate) mod ort_shared;
 pub mod p2g_lang;
 #[cfg(feature = "ssml-phoneme")]
 pub mod ssml_transform;
@@ -70,6 +76,8 @@ pub mod omnivoice_local_engine;
 pub mod omnivoice_local_support;
 #[cfg(feature = "omnivoice-local")]
 pub mod omnivoice_stream;
+#[cfg(feature = "phonon")]
+pub mod phonon_engine;
 #[cfg(feature = "ssml-expand")]
 pub mod ssml_expand;
 

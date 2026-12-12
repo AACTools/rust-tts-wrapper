@@ -320,6 +320,44 @@ fn create_engine_inner(
                 ));
             }
         }
+        "phonon" => {
+            #[cfg(feature = "phonon")]
+            {
+                use crate::phonon_engine::{PhononEngine, PhononParams};
+                let creds = parse_credentials(credentials_json);
+                if creds.get("modelPath").is_none_or(String::is_empty) {
+                    return Err(EngineSetupError::new(
+                        TtsErrorCode::MissingConfiguration,
+                        engine_id,
+                        Some("modelPath"),
+                        "phonon: modelPath is required (the checkpoint folder)".to_string(),
+                    ));
+                }
+                let params = PhononParams {
+                    model_path: creds.get("modelPath").cloned().unwrap_or_default(),
+                    voice: creds.get("voice").cloned().filter(|v| !v.is_empty()),
+                    language: creds
+                        .get("language")
+                        .cloned()
+                        .unwrap_or_else(|| "en".to_string()),
+                    quant: creds.get("quant").cloned().unwrap_or_default(),
+                    temperature: creds.get("temperature").and_then(|s| s.parse().ok()),
+                    seed: creds.get("seed").and_then(|s| s.parse().ok()),
+                    voice_file: creds.get("voiceFile").cloned().filter(|r| !r.is_empty()),
+                };
+                return match PhononEngine::new(params) {
+                    Ok(engine) => Ok(Arc::new(engine)),
+                    Err(e) => Err(fielded_setup_error(engine_id, &creds, e.0)),
+                };
+            }
+            #[cfg(not(feature = "phonon"))]
+            {
+                return Err(EngineSetupError::not_available(
+                    engine_id,
+                    "not enabled in this build — rebuild with --features phonon",
+                ));
+            }
+        }
         "floravox" => {
             #[cfg(feature = "floravox")]
             {
@@ -491,6 +529,16 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
                 .into(),
     });
 
+    #[cfg(feature = "phonon")]
+    engines.push(EngineDescriptor {
+        id: "phonon".into(),
+        name: "Phonon TTS (tiny, streaming-first, on-device)".into(),
+        needs_credentials: true,
+        credential_keys_json:
+            r#"["modelPath","voice","language","quant","temperature","seed","voiceFile","wordAligner","p2gModel","p2gLang"]"#
+            .into(),
+    });
+
     #[cfg(feature = "pocket-timing")]
     engines.push(EngineDescriptor {
         id: "pocket".into(),
@@ -573,7 +621,11 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
 /// voices native; floravox: per-voice tiers) stay unwrapped — delaying
 /// their native events would be a regression.
 #[cfg(feature = "word-align")]
-const ALIGNER_ELIGIBLE: &[(&str, u32)] = &[("omnivoice-local", 24_000), ("qwen3-local", 24_000)];
+const ALIGNER_ELIGIBLE: &[(&str, u32)] = &[
+    ("omnivoice-local", 24_000),
+    ("qwen3-local", 24_000),
+    ("phonon", 24_000),
+];
 
 /// Wrap an estimate-only engine in the aligner middleware when the
 /// `wordAligner` credential names a loadable ONNX model. Any failure
@@ -627,7 +679,7 @@ fn maybe_wrap_aligner(
 /// with native SSML/phoneme support (cloud, sherpa with phoneme
 /// voices) are never wrapped — their own phoneme handling is better.
 #[cfg(feature = "ssml-phoneme")]
-const PHONEME_TRANSFORM_ELIGIBLE: &[&str] = &["omnivoice-local", "qwen3-local"];
+const PHONEME_TRANSFORM_ELIGIBLE: &[&str] = &["omnivoice-local", "qwen3-local", "phonon"];
 
 /// Wrap a plain-text-only engine in the <phoneme> P2G transform
 /// middleware when the `p2gModel` credential names a directory with

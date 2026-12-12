@@ -416,20 +416,13 @@ mod tests {
 
         let received = engine.received.lock().unwrap();
         assert_eq!(received.len(), 1);
-        assert!(
-            received[0].starts_with("Say "),
-            "prefix preserved: {}",
-            received[0]
-        );
-        assert!(
-            !received[0].contains("<phoneme"),
-            "tag stripped: {}",
-            received[0]
-        );
-        assert!(
-            received[0].ends_with(" out loud"),
-            "suffix preserved: {}",
-            received[0]
+        // The EXACT respelled text: the model turned the IPA into the
+        // word, and the middleware kept the surrounding text. (Only
+        // asserting prefix/suffix would pass even if the tag were merely
+        // stripped to its display text.)
+        assert_eq!(
+            received[0], "Say six out loud",
+            "IPA respelled to the intended word"
         );
         eprintln!("  middleware output: '{}'", received[0]);
     }
