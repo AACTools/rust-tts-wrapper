@@ -9,7 +9,8 @@ Inventory of every licence that must travel with the shipped binaries:
   2. Every Rust crate in the dependency graph — read from
      ``cargo metadata --locked --all-features`` so the inventory is the
      union of every feature combination (a superset of anything any
-     release leg links; issue #143's lock pins the versions).
+     release leg links; issue #143's lock pins the versions). The optional
+     GPL eSpeak crate is only listed for the separately distributed native build.
 
 Licence texts live in ``scripts/licences/<SPDX-ID>.txt`` (extracted
 from the crates themselves, not retyped). Compound SPDX expressions
@@ -24,6 +25,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -163,6 +165,13 @@ def spdx_tokens(expression: str) -> list[str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--include-gpl-espeak",
+        action="store_true",
+        help="Include native eSpeak notices for GPL-compatible builds",
+    )
+    args = parser.parse_args()
     meta = subprocess.run(
         # --all-features: the full union of every feature combination's
         # dependency graph — a superset of anything any release leg
@@ -185,6 +194,9 @@ def main() -> int:
         print(f"cargo metadata failed: {meta.stderr}", file=sys.stderr)
         return 1
     packages = json.loads(meta.stdout)["packages"]
+    if not args.include_gpl_espeak:
+        # The published release matrix never enables the native GPL feature.
+        packages = [package for package in packages if package["name"] != "espeak-ng"]
 
     # (license expression, name, version, repo) sorted by expression
     entries = sorted(

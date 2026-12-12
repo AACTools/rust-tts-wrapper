@@ -352,6 +352,17 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 .note("Boundary offsets are UTF-16 code units (ISpVoice events)"),
         )),
 
+        "googletrans" => Some((
+            vec![],
+            EngineCapabilityInfo::new(true, false, true, true, false, true, true, true)
+                .note("Undocumented consumer endpoint; language options, estimated word timing and chunked audio"),
+        )),
+        "espeak-ng" => Some((
+            vec![SetupField::directory("dataPath", "eSpeak NG data directory")],
+            EngineCapabilityInfo::new(true, true, true, true, true, true, false, false)
+                .note("Native GPL build; audio streams when timing callbacks are absent"),
+        )),
+
         // ── Local model engines ──────────────────────────────────────
         "sherpaonnx" => Some((
             vec![

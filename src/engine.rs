@@ -184,7 +184,7 @@ fn extract_name_attr(tag: &str) -> Option<String> {
 }
 
 /// Encode an utterance as 16-bit mono PCM in a RIFF/WAVE container.
-#[cfg(any(feature = "cloud", feature = "sherpaonnx"))]
+#[cfg(any(feature = "cloud", feature = "sherpaonnx", feature = "espeak-ng"))]
 pub(crate) fn pcm16_mono_to_wav(pcm: &[u8], sample_rate: Option<u32>) -> TtsResult<Vec<u8>> {
     let byte_rate = sample_rate
         .filter(|rate| *rate > 0)
