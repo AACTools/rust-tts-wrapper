@@ -193,6 +193,41 @@ fn create_engine_inner(
     // generic "unknown engine". Only emit these messages when the
     // caller actually asked for one of the gated engines.
     match engine_id {
+        "googletrans" => {
+            #[cfg(feature = "googletrans")]
+            return crate::googletrans_engine::GoogleTranslateEngine::new()
+                .map(|engine| Arc::new(engine) as Arc<dyn TtsEngine>)
+                .map_err(|error| EngineSetupError::not_available(engine_id, &error.0));
+            #[cfg(not(feature = "googletrans"))]
+            return Err(EngineSetupError::not_available(
+                engine_id,
+                "requires the 'googletrans' feature",
+            ));
+        }
+        "espeak-ng" => {
+            #[cfg(all(
+                feature = "espeak-ng",
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            ))]
+            {
+                let credentials = parse_credentials(credentials_json);
+                let data_path = credentials
+                    .get("dataPath")
+                    .filter(|path| !path.is_empty())
+                    .map(std::path::PathBuf::from);
+                return crate::espeak_engine::EspeakEngine::new(data_path)
+                    .map(|engine| Arc::new(engine) as Arc<dyn TtsEngine>)
+                    .map_err(|error| EngineSetupError::not_available(engine_id, &error.0));
+            }
+            #[cfg(not(all(
+                feature = "espeak-ng",
+                any(target_os = "linux", target_os = "macos", target_os = "windows")
+            )))]
+            return Err(EngineSetupError::not_available(
+                engine_id,
+                "requires the 'espeak-ng' feature on a desktop platform",
+            ));
+        }
         "system" => {
             #[cfg(all(feature = "system", target_os = "linux"))]
             {
@@ -432,6 +467,25 @@ pub fn engine_count() -> usize {
 pub fn engine_list() -> Vec<EngineDescriptor> {
     #[allow(unused_mut)]
     let mut engines = Vec::new();
+
+    #[cfg(feature = "googletrans")]
+    engines.push(EngineDescriptor {
+        id: "googletrans".into(),
+        name: "Google Translate TTS (experimental)".into(),
+        needs_credentials: false,
+        credential_keys_json: "[]".into(),
+    });
+
+    #[cfg(all(
+        feature = "espeak-ng",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    engines.push(EngineDescriptor {
+        id: "espeak-ng".into(),
+        name: "eSpeak NG (native GPL)".into(),
+        needs_credentials: false,
+        credential_keys_json: r#"["dataPath"]"#.into(),
+    });
 
     #[cfg(all(feature = "system", target_os = "linux"))]
     engines.push(EngineDescriptor {

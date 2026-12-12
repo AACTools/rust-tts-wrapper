@@ -97,11 +97,20 @@ pub mod cloud_core {
 pub mod engine;
 pub mod engine_schema;
 pub mod error_codes;
+#[cfg(all(
+    feature = "espeak-ng",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod espeak_engine;
+#[cfg(any(feature = "espeak-ng", feature = "googletrans"))]
+mod estimated_pcm;
 pub mod factory;
 #[cfg(feature = "floravox")]
 pub mod floravox_engine;
 #[cfg(feature = "floravox")]
 pub mod floravox_model_source;
+#[cfg(feature = "googletrans")]
+mod googletrans_engine;
 /// Engine-agnostic local-model management (#102): the catalogue,
 /// availability vocabulary, and shared install machinery. Always
 /// compiled — with no local engine features the catalogue is simply

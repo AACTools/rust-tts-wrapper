@@ -417,3 +417,58 @@ front-end drops them).
 - **Voice cloning** across cloud engines (Google ICV, Azure Personal
   Voice, Qwen, ElevenLabs) is covered in
   [voice-cloning.md](voice-cloning.md).
+
+### Native eSpeak NG (GPL build)
+
+Enable `--features espeak-ng` on Linux, macOS, or Windows to link
+`espeak-ng-rs` directly. This feature is off by default. Distribute the
+combined build under GPL-3.0-or-later terms. See the
+[optional engine license notes](third-party-licenses.md) before distributing
+a wrapper library or downstream application built with this feature.
+
+Create the `espeak-ng` engine with `{"dataPath":"/path/to/espeak-ng-data"}`.
+If omitted, the library looks for voice data using `ESPEAK_DATA_PATH` and its
+usual data directory search. The feature links the synthesizer, and the voice
+data is installed separately. Voice IDs are relative voice-file paths.
+Gender is unknown when the voice data does not specify it.
+
+Rate, pitch, volume, WAV, and raw PCM are supported. Audio-only callbacks
+stream as the library renders clauses where upstream supports incremental
+synthesis. When word callbacks are registered, the wrapper buffers audio so
+each event arrives at its matching sample. Plain-text onsets use native sample
+positions. SSML and ambiguous source spans use estimates. SSML uses native
+markup processing. Device playback and native SSML mark events are unavailable.
+
+Run the local integration suite with installed voice data:
+
+~~~sh
+ESPEAK_TEST_DATA=/path/to/espeak-ng-data \
+  cargo test --locked --no-default-features --features espeak-ng --test espeak_native -- --include-ignored
+~~~
+
+The dependency is pinned to the tested source revision from
+[eSpeak upstream PR #53](https://github.com/eugenehp/espeak-ng-rs/pull/53)
+until the sample-position API is released.
+
+### Google Translate TTS (experimental)
+
+Enable the non-default `googletrans` feature and select engine `googletrans`.
+Voice listing combines the `gtts_rs` 0.1.0 language options with the existing
+TTS-Dataset language and regional options. Gender is unknown. The wrapper
+delivers PCM as each bounded request completes and can return a complete WAV.
+Word timings are estimated from each chunk's audio duration. SSML is reduced
+to plain text. Rate selects normal or slow speech. Volume is applied locally
+to PCM. Pitch control and SSML marks are unavailable. Stop takes effect
+between requests and before delivering the current response. The wrapper uses
+its existing transport and decoder without depending on `gtts_rs` or its playback stack.
+
+The Google Translate tests mock HTTP locally. They cover voice metadata, rate,
+volume, WAV, multi-request PCM and word callbacks, cancellation, and error responses:
+
+~~~sh
+cargo test --locked --no-default-features --features googletrans --lib googletrans_engine
+~~~
+
+This engine uses the undocumented consumer endpoint. Availability and permitted
+use depend on Google. Review the [applicable Google terms](https://policies.google.com/terms)
+before enabling it in a product. Google Cloud TTS remains a separate engine.
