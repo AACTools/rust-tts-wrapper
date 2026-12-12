@@ -431,4 +431,25 @@ on PATH. Use `executablePath` for a custom executable location and `dataPath`
 if eSpeak NG cannot discover the data directory itself. Voice IDs come from the
 installed voice files. Gender is unknown when the CLI has no gender metadata.
 This backend supports voice listing, buffered PCM via an audio callback, and
-WAV synthesis. Device playback, cancellation, and word timing are unsupported.
+WAV synthesis. SSML goes through the CLI's native markup mode. The wrapper
+estimates word timings from the rendered audio duration and emits callbacks
+in PCM order. Device playback and cancellation are unavailable.
+
+The upstream Rust library has `synth_with_events` for word and SSML mark
+positions, but the executable currently emits only WAV. A future upstream
+CLI mode could expose those events with character offsets and sample positions
+alongside audio, so the wrapper can use measured timing over the process boundary.
+
+### Google Translate TTS (experimental)
+
+Enable the non-default `googletrans` feature and select engine `googletrans`.
+Voice listing combines the `gtts_rs` 0.1.0 language options with the existing
+TTS-Dataset language and regional options. Gender is unknown. The wrapper delivers PCM as each bounded request completes and
+can also return a complete WAV. Word timings are estimates fitted to each
+chunk's audio. SSML is reduced to plain text. Only normal and slow speed are
+available. The wrapper uses its existing transport and decoder without taking
+a dependency on `gtts_rs` or its playback stack.
+
+This engine uses the undocumented consumer endpoint. Availability and permitted
+use depend on Google. Review the [applicable Google terms](https://policies.google.com/terms)
+before enabling it in a product. Google Cloud TTS remains a separate engine.

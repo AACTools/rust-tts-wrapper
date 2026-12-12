@@ -1,4 +1,6 @@
-use crate::engine::{OnAudioCallback, OnBoundaryCallback, OnMarkCallback, TtsEngine};
+use crate::engine::{
+    strip_ssml_to_text, OnAudioCallback, OnBoundaryCallback, OnMarkCallback, TtsEngine,
+};
 use crate::types::{
     locale_display_name, normalize_gender, LanguageCode, TtsError, TtsResult, Voice,
 };
@@ -146,14 +148,34 @@ impl TtsEngine for EspeakEngine {
         pitch: f32,
         volume: f32,
         on_audio: Option<OnAudioCallback>,
-        _on_boundary: Option<OnBoundaryCallback>,
+        mut on_boundary: Option<OnBoundaryCallback>,
         _on_mark: Option<OnMarkCallback>,
     ) -> TtsResult<()> {
         let callback = on_audio.ok_or_else(|| {
             cli_error("device playback is unavailable; use an audio callback or WAV synthesis")
         })?;
         let wav = self.synth_to_wav(text, voice, rate, pitch, volume)?;
-        callback(wav_pcm(&wav)?);
+        let pcm = wav_pcm(&wav)?;
+        let rate = u32::from_le_bytes(wav[24..28].try_into().map_err(cli_error)?);
+        if rate == 0 {
+            return Err(cli_error("invalid WAV sample rate"));
+        }
+        let plain;
+        let words = if text.trim_start().starts_with("<speak") {
+            plain = strip_ssml_to_text(text);
+            plain.as_str()
+        } else {
+            text
+        };
+        crate::estimated_pcm::deliver(
+            pcm,
+            rate,
+            words,
+            0,
+            0.0,
+            &mut Some(callback),
+            &mut on_boundary,
+        );
         Ok(())
     }
 
@@ -172,8 +194,11 @@ impl TtsEngine for EspeakEngine {
                 .map_or(id, |voice| voice.name.as_str())
         });
 
-        let mut child = self
-            .command()
+        let mut command = self.command();
+        if text.trim_start().starts_with("<speak") {
+            command.arg("--markup");
+        }
+        let mut child = command
             .args(["--stdin", "--stdout", "-b", "1", "-v", selection])
             .arg("-s")
             .arg(format!("{:.0}", (175.0 * rate).clamp(80.0, 450.0)))
