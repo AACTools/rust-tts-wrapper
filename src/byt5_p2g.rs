@@ -21,7 +21,7 @@
 //! append until EOS. `max_new_tokens` caps the loop.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// ByT5 token conventions (the model card's, verified by execution).
 const BYTE_OFFSET: i64 = 3;
@@ -33,7 +33,7 @@ const MAX_NEW_TOKENS: usize = 20;
 
 /// The P2G respeller: one ort session pair, reused per call.
 pub struct Byt5P2G {
-    _env: Arc<ort::environment::Environment>,
+    _env: &'static ort::environment::Environment,
     encoder: Mutex<ort::session::Session>,
     decoder: Mutex<ort::session::Session>,
 }
@@ -67,9 +67,9 @@ impl Byt5P2G {
         fn err<E: std::fmt::Display>(e: E) -> String {
             e.to_string()
         }
-        let env = Arc::new(ort::init().build().map_err(|e| format!("ort env: {e}"))?);
+        let env: &'static ort::environment::Environment = crate::ort_shared::env()?;
         let mk = |path: &Path| -> Result<ort::session::Session, String> {
-            ort::session::Session::builder(&env)
+            ort::session::Session::builder(env)
                 .map_err(err)?
                 .with_intra_threads(2)
                 .map_err(err)?

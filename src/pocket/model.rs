@@ -167,7 +167,7 @@ enum RawTensor {
 pub struct PocketTtsModel {
     /// ort 2.0.0-rc.14+: sessions take their environment at build time
     /// and hold only weak references — the environment must outlive them.
-    _env: ort::environment::Environment,
+    _env: &'static ort::environment::Environment,
     lm_main: RunCell,
     lm_flow: RunCell,
     encoder: RunCell,
@@ -244,12 +244,12 @@ impl PocketTtsModel {
                 .commit_from_file(path)
                 .map_err(err)
         }
-        let env = ort::init().build().map_err(|e| format!("ort env: {e}"))?;
-        let lm_main = mk_session(&cfg.lm_main, &env)?;
-        let lm_flow = mk_session(&cfg.lm_flow, &env)?;
-        let encoder = mk_session(&cfg.encoder, &env)?;
-        let decoder = mk_session(&cfg.decoder, &env)?;
-        let conditioner = Session::builder(&env)
+        let env = crate::ort_shared::env()?;
+        let lm_main = mk_session(&cfg.lm_main, env)?;
+        let lm_flow = mk_session(&cfg.lm_flow, env)?;
+        let encoder = mk_session(&cfg.encoder, env)?;
+        let decoder = mk_session(&cfg.decoder, env)?;
+        let conditioner = Session::builder(env)
             .map_err(err)?
             .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
             .map_err(err)?
