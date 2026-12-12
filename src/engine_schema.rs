@@ -354,7 +354,7 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
 
         "googletrans" => Some((
             vec![],
-            EngineCapabilityInfo::new(true, false, false, true, false, true, true, true)
+            EngineCapabilityInfo::new(true, false, true, true, false, true, true, true)
                 .note("Undocumented consumer endpoint; language options, estimated word timing and chunked audio"),
         )),
         "espeak-ng" => Some((

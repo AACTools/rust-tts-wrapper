@@ -13,6 +13,7 @@ pub(crate) struct EspeakEngine {
     executable: PathBuf,
     data_path: Option<PathBuf>,
     voices: Vec<Voice>,
+    word_events: bool,
 }
 
 impl EspeakEngine {
@@ -21,18 +22,23 @@ impl EspeakEngine {
             executable,
             data_path,
             voices: Vec::new(),
+            word_events: false,
         };
         let output = engine
             .command()
             .arg("--voices")
             .output()
             .map_err(cli_error)?;
-        engine.voices = parse_voices(&String::from_utf8_lossy(&checked_output(output)?));
+        engine.voices = parse_voices(&String::from_utf8_lossy(&checked_output(output)?.stdout));
         if engine.voices.is_empty() {
             return Err(cli_error(
                 "no voices found; check the eSpeak NG data directory",
             ));
         }
+        engine.word_events = engine.command().arg("--help").output().is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("--word-events")
+        });
         Ok(engine)
     }
 
@@ -43,15 +49,67 @@ impl EspeakEngine {
         }
         command
     }
+
+    fn render(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+        word_events: bool,
+    ) -> TtsResult<Output> {
+        let selection = voice.map_or("en", |id| {
+            self.voices
+                .iter()
+                .find(|voice| voice.id == id)
+                .map_or(id, |voice| voice.name.as_str())
+        });
+
+        let mut command = self.command();
+        if text.trim_start().starts_with("<speak") {
+            command.arg("--markup");
+        }
+        if word_events {
+            command.arg("--word-events");
+        }
+        let mut child = command
+            .args(["--stdin", "--stdout", "-b", "1", "-v", selection])
+            .arg("-s")
+            .arg(format!("{:.0}", (175.0 * rate).clamp(80.0, 450.0)))
+            .arg("-p")
+            .arg(format!("{:.0}", (50.0 * pitch).clamp(0.0, 99.0)))
+            .arg("-a")
+            .arg(format!("{:.0}", (100.0 * volume).clamp(0.0, 200.0)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(cli_error)?;
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or_else(|| cli_error("missing stdin pipe"))?;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || input.write_all(text.as_bytes()));
+            let output = checked_output(child.wait_with_output().map_err(cli_error)?)?;
+            writer
+                .join()
+                .map_err(|_| cli_error("stdin writer panicked"))?
+                .map_err(cli_error)?;
+            wav_pcm(&output.stdout)?;
+            Ok(output)
+        })
+    }
 }
 
 fn cli_error(error: impl std::fmt::Display) -> TtsError {
     TtsError(format!("espeak-ng-rs: {error}"))
 }
 
-fn checked_output(output: Output) -> TtsResult<Vec<u8>> {
+fn checked_output(output: Output) -> TtsResult<Output> {
     if output.status.success() {
-        Ok(output.stdout)
+        Ok(output)
     } else {
         Err(cli_error(format_args!(
             "{}: {}",
@@ -116,6 +174,118 @@ fn wav_pcm(wav: &[u8]) -> TtsResult<&[u8]> {
         .ok_or_else(|| cli_error("incomplete PCM16 samples"))
 }
 
+fn wav_rate(wav: &[u8]) -> TtsResult<u32> {
+    let bytes = wav
+        .get(24..28)
+        .ok_or_else(|| cli_error("missing WAV sample rate"))?;
+    let rate = u32::from_le_bytes(bytes.try_into().map_err(cli_error)?);
+    if rate == 0 {
+        return Err(cli_error("invalid WAV sample rate"));
+    }
+    Ok(rate)
+}
+
+#[derive(Debug)]
+struct NativeWord<'a> {
+    word: &'a str,
+    byte_offset: i32,
+    byte_len: i32,
+    frame: usize,
+}
+
+fn native_word_events<'a>(
+    text: &'a str,
+    stderr: &[u8],
+    frames: usize,
+    hz: u32,
+) -> Option<Vec<NativeWord<'a>>> {
+    // v0.3.0 pairs engine word starts with source spans by index. Decline
+    // ambiguous pairings when numbers may expand or source offsets differ.
+    if text.chars().any(char::is_numeric) {
+        return None;
+    }
+    let spans: Vec<_> = text
+        .split_whitespace()
+        .filter_map(|token| {
+            let word = token.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '\'');
+            let start = word.as_ptr() as usize - text.as_ptr() as usize;
+            (!word.is_empty()).then_some((start, word))
+        })
+        .collect();
+    let mut records: Vec<_> = std::str::from_utf8(stderr)
+        .ok()?
+        .lines()
+        .filter_map(|line| line.strip_prefix("espeak-word-v1\t"))
+        .collect();
+    // The CLI can label the final pause a word at the end of the text.
+    if records.last().is_some_and(|record| {
+        record.split_once('\t').is_some_and(|(time, offset)| {
+            offset.parse::<usize>().ok() == Some(text.len())
+                && time.parse::<u128>().ok() == Some((frames as u128) * 1000 / u128::from(hz))
+        })
+    }) {
+        records.pop();
+    }
+    if records.is_empty() || records.len() != spans.len() {
+        return None;
+    }
+
+    let mut previous = 0;
+    let mut events = Vec::with_capacity(spans.len());
+    for (record, (start, word)) in records.into_iter().zip(spans) {
+        let (time, offset) = record.split_once('\t')?;
+        let frame =
+            usize::try_from(time.parse::<u64>().ok()?.checked_mul(u64::from(hz))? / 1000).ok()?;
+        if offset.parse::<usize>().ok()? != start || frame < previous || frame >= frames {
+            return None;
+        }
+        events.push(NativeWord {
+            word,
+            byte_offset: i32::try_from(start).ok()?,
+            byte_len: i32::try_from(word.len()).ok()?,
+            frame,
+        });
+        previous = frame;
+    }
+    Some(events)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn deliver_native(
+    pcm: &[u8],
+    hz: u32,
+    events: &[NativeWord],
+    on_audio: &mut Option<OnAudioCallback>,
+    on_boundary: &mut OnBoundaryCallback,
+) {
+    let mut handed = 0;
+    for (index, event) in events.iter().enumerate() {
+        let start = event.frame * 2;
+        if start > handed {
+            if let Some(callback) = on_audio {
+                callback(&pcm[handed..start]);
+            }
+            handed = start;
+        }
+        let end = events
+            .get(index + 1)
+            .map_or(pcm.len() / 2, |next| next.frame);
+        on_boundary(
+            event.word,
+            event.frame as f32 / hz as f32,
+            end as f32 / hz as f32,
+            event.byte_offset,
+            event.byte_len,
+            false,
+        );
+    }
+    if handed < pcm.len() {
+        if let Some(callback) = on_audio {
+            callback(&pcm[handed..]);
+        }
+    }
+}
+
 impl TtsEngine for EspeakEngine {
     fn speak(
         &self,
@@ -147,21 +317,31 @@ impl TtsEngine for EspeakEngine {
         rate: f32,
         pitch: f32,
         volume: f32,
-        on_audio: Option<OnAudioCallback>,
+        mut on_audio: Option<OnAudioCallback>,
         mut on_boundary: Option<OnBoundaryCallback>,
         _on_mark: Option<OnMarkCallback>,
     ) -> TtsResult<()> {
-        let callback = on_audio.ok_or_else(|| {
-            cli_error("device playback is unavailable; use an audio callback or WAV synthesis")
-        })?;
-        let wav = self.synth_to_wav(text, voice, rate, pitch, volume)?;
-        let pcm = wav_pcm(&wav)?;
-        let rate = u32::from_le_bytes(wav[24..28].try_into().map_err(cli_error)?);
-        if rate == 0 {
-            return Err(cli_error("invalid WAV sample rate"));
+        if on_audio.is_none() && on_boundary.is_none() {
+            return Err(cli_error(
+                "device playback is unavailable; use callbacks or WAV synthesis",
+            ));
+        }
+        let markup = text.trim_start().starts_with("<speak");
+        let want_native = self.word_events && !markup && on_boundary.is_some();
+        let output = self.render(text, voice, rate, pitch, volume, want_native)?;
+        let pcm = wav_pcm(&output.stdout)?;
+        let sample_rate = wav_rate(&output.stdout)?;
+        if want_native {
+            if let (Some(events), Some(callback)) = (
+                native_word_events(text, &output.stderr, pcm.len() / 2, sample_rate),
+                &mut on_boundary,
+            ) {
+                deliver_native(pcm, sample_rate, &events, &mut on_audio, callback);
+                return Ok(());
+            }
         }
         let plain;
-        let words = if text.trim_start().starts_with("<speak") {
+        let words = if markup {
             plain = strip_ssml_to_text(text);
             plain.as_str()
         } else {
@@ -169,11 +349,11 @@ impl TtsEngine for EspeakEngine {
         };
         crate::estimated_pcm::deliver(
             pcm,
-            rate,
+            sample_rate,
             words,
             0,
             0.0,
-            &mut Some(callback),
+            &mut on_audio,
             &mut on_boundary,
         );
         Ok(())
@@ -187,45 +367,18 @@ impl TtsEngine for EspeakEngine {
         pitch: f32,
         volume: f32,
     ) -> TtsResult<Vec<u8>> {
-        let selection = voice.map_or("en", |id| {
-            self.voices
-                .iter()
-                .find(|voice| voice.id == id)
-                .map_or(id, |voice| voice.name.as_str())
-        });
+        Ok(self.render(text, voice, rate, pitch, volume, false)?.stdout)
+    }
 
-        let mut command = self.command();
-        if text.trim_start().starts_with("<speak") {
-            command.arg("--markup");
-        }
-        let mut child = command
-            .args(["--stdin", "--stdout", "-b", "1", "-v", selection])
-            .arg("-s")
-            .arg(format!("{:.0}", (175.0 * rate).clamp(80.0, 450.0)))
-            .arg("-p")
-            .arg(format!("{:.0}", (50.0 * pitch).clamp(0.0, 99.0)))
-            .arg("-a")
-            .arg(format!("{:.0}", (100.0 * volume).clamp(0.0, 200.0)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(cli_error)?;
-        let mut input = child
-            .stdin
-            .take()
-            .ok_or_else(|| cli_error("missing stdin pipe"))?;
-        let output = std::thread::scope(|scope| -> TtsResult<Vec<u8>> {
-            let writer = scope.spawn(move || input.write_all(text.as_bytes()));
-            let output = checked_output(child.wait_with_output().map_err(cli_error)?)?;
-            writer
-                .join()
-                .map_err(|_| cli_error("stdin writer panicked"))?
-                .map_err(cli_error)?;
-            Ok(output)
-        })?;
-        wav_pcm(&output)?;
-        Ok(output)
+    fn synth_with_boundaries(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+    ) -> TtsResult<(Vec<u8>, Vec<crate::types::WordBoundary>)> {
+        crate::estimated_pcm::collect_with_boundaries(self, text, voice, rate, pitch, volume)
     }
 
     fn stop(&self) -> TtsResult<()> {
@@ -262,5 +415,22 @@ mod tests {
         assert_eq!(voices[0].name, "English (America)");
         assert_eq!(voices[0].gender, Gender::Male);
         assert_eq!(voices[0].primary_language(), "en-us");
+    }
+
+    #[test]
+    fn native_offsets_validate_utf8_and_filter_the_terminal_pause() {
+        let data = b"diagnostic
+espeak-word-v1\t0\t0
+espeak-word-v1\t300\t6
+espeak-word-v1\t500\t11
+";
+        let events = native_word_events("Hélo world", data, 8_000, 16_000).unwrap();
+        assert_eq!(
+            (events[1].word, events[1].byte_offset, events[1].frame),
+            ("world", 6, 4_800)
+        );
+        assert!(native_word_events("Hélo world", data, 4_000, 16_000).is_none());
+        assert!(native_word_events("One 20", data, 8_000, 16_000).is_none());
+        assert!(native_word_events("Hélo world", b"espeak-word-v1\t0\t1", 8_000, 16_000).is_none());
     }
 }

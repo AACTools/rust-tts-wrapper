@@ -242,6 +242,28 @@ impl TtsEngine for PronouncingEngine {
             .synth_to_wav(&applied.text, voice, rate, pitch, volume)
     }
 
+    fn synth_with_boundaries(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+    ) -> TtsResult<(Vec<u8>, Vec<crate::types::WordBoundary>)> {
+        let applied = Self::prepare(text);
+        if applied.text == text {
+            return self
+                .inner
+                .synth_with_boundaries(text, voice, rate, pitch, volume);
+        }
+        // Buffered timings have no source spans to remap through respelling.
+        // Preserve the existing estimates against the original text in that case.
+        let bytes = self
+            .inner
+            .synth_to_bytes(&applied.text, voice, rate, pitch, volume)?;
+        Ok((bytes, crate::engine::estimate_word_boundaries(text)))
+    }
+
     fn synth_to_bytes_with_options(
         &self,
         text: &str,

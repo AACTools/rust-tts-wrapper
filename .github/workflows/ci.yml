@@ -44,7 +44,7 @@ jobs:
       - name: Clippy + test (optional desktop engines)
         run: |
           cargo clippy --locked --no-default-features --features espeak-ng,googletrans -- -D warnings
-          cargo test --locked --no-default-features --features espeak-ng,googletrans --lib
+          cargo test --locked --no-default-features --features espeak-ng,googletrans --lib --test espeak_cli
 
       - name: Build cloud-only
         run: cargo build --locked --no-default-features --features cloud
