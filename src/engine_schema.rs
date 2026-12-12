@@ -358,12 +358,9 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 .note("Undocumented consumer endpoint; language options, estimated word timing and chunked audio"),
         )),
         "espeak-ng" => Some((
-            vec![
-                SetupField::file("executablePath", "eSpeak NG Rust executable"),
-                SetupField::directory("dataPath", "eSpeak NG data directory"),
-            ],
-            EngineCapabilityInfo::new(true, true, true, true, true, false, false, false)
-                .note("Requires a separately installed espeak-ng-rs executable and voice data; buffered audio only"),
+            vec![SetupField::directory("dataPath", "eSpeak NG data directory")],
+            EngineCapabilityInfo::new(true, true, true, true, true, true, false, false)
+                .note("Native GPL build; audio streams when timing callbacks are absent"),
         )),
 
         // ── Local model engines ──────────────────────────────────────
