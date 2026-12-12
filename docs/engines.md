@@ -430,25 +430,40 @@ Create engine `espeak-ng` with an empty configuration to find `espeak-ng-rs`
 on PATH. Use `executablePath` for a custom executable location and `dataPath`
 if eSpeak NG cannot discover the data directory itself. Voice IDs come from the
 installed voice files. Gender is unknown when the CLI has no gender metadata.
-This backend supports voice listing, buffered PCM via an audio callback, and
-WAV synthesis. SSML goes through the CLI's native markup mode. The wrapper
-estimates word timings from the rendered audio duration and emits callbacks
-in PCM order. Device playback and cancellation are unavailable.
+The backend supports WAV, buffered PCM callbacks, rate, pitch, volume, and
+the CLI's native SSML markup mode. [Build the optional word-events CLI](../tools/espeak-ng-rs/)
+for measured plain-text word onsets. The wrapper detects it automatically.
+The stock CLI, SSML, and ambiguous offsets use estimates. Word events arrive
+in PCM order and are also available from `synth_with_boundaries`.
+Device playback, cancellation, and native SSML mark events are unavailable.
 
-The upstream Rust library has `synth_with_events` for word and SSML mark
-positions, but the executable currently emits only WAV. A future upstream
-CLI mode could expose those events with character offsets and sample positions
-alongside audio, so the wrapper can use measured timing over the process boundary.
+Run the local integration tests with stock and patched executables. Set
+`ESPEAK_TEST_EXECUTABLE` and `ESPEAK_TEST_DATA` to the installed paths.
+Set `ESPEAK_TEST_NATIVE_EVENTS=1` for the patched executable and leave it
+unset for the stock CLI.
+
+~~~sh
+cargo test --locked --no-default-features --features espeak-ng --test espeak_cli -- --include-ignored
+~~~
 
 ### Google Translate TTS (experimental)
 
 Enable the non-default `googletrans` feature and select engine `googletrans`.
 Voice listing combines the `gtts_rs` 0.1.0 language options with the existing
-TTS-Dataset language and regional options. Gender is unknown. The wrapper delivers PCM as each bounded request completes and
-can also return a complete WAV. Word timings are estimates fitted to each
-chunk's audio. SSML is reduced to plain text. Only normal and slow speed are
-available. The wrapper uses its existing transport and decoder without taking
-a dependency on `gtts_rs` or its playback stack.
+TTS-Dataset language and regional options. Gender is unknown. The wrapper
+delivers PCM as each bounded request completes and can return a complete WAV.
+Word timings are estimated from each chunk's audio duration. SSML is reduced
+to plain text. Rate selects normal or slow speech. Volume is applied locally
+to PCM. Pitch control and SSML marks are unavailable. Stop takes effect
+between requests and before delivering the current response. The wrapper uses
+its existing transport and decoder without depending on `gtts_rs` or its playback stack.
+
+The Google Translate tests mock HTTP locally. They cover voice metadata, rate,
+volume, WAV, multi-request PCM and word callbacks, cancellation, and error responses:
+
+~~~sh
+cargo test --locked --no-default-features --features googletrans --lib googletrans_engine
+~~~
 
 This engine uses the undocumented consumer endpoint. Availability and permitted
 use depend on Google. Review the [applicable Google terms](https://policies.google.com/terms)

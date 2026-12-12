@@ -50,3 +50,36 @@ pub(crate) fn deliver(
         emit(pcm);
     }
 }
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn collect_with_boundaries(
+    engine: &dyn crate::engine::TtsEngine,
+    text: &str,
+    voice: Option<&str>,
+    rate: f32,
+    pitch: f32,
+    volume: f32,
+) -> crate::types::TtsResult<(Vec<u8>, Vec<crate::types::WordBoundary>)> {
+    let mut pcm = Vec::new();
+    let mut words = Vec::new();
+    engine.speak_sync(
+        text,
+        voice,
+        rate,
+        pitch,
+        volume,
+        Some(&mut |chunk| pcm.extend_from_slice(chunk)),
+        Some(&mut |word, start, end, _, _, estimated| {
+            let offset = (start * 1000.0).round() as u64;
+            let end = (end * 1000.0).round() as u64;
+            words.push(crate::types::WordBoundary {
+                text: word.to_owned(),
+                offset,
+                duration: end.saturating_sub(offset),
+                estimated,
+            });
+        }),
+        None,
+    )?;
+    Ok((pcm, words))
+}

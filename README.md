@@ -84,11 +84,16 @@ locale names. Details in the [engines doc](docs/engines.md); local
 GGML engines need their C++ runtime built first
 ([`scripts/dev-stubs/`](scripts/dev-stubs/) has dev stubs).
 
+Opt-in engines include [eSpeak NG](docs/engines.md#espeak-ng-via-the-rust-cli),
+with an external CLI and optional measured word timing, and
+[experimental Google Translate TTS](docs/engines.md#google-translate-tts-experimental).
+
 ## Development
 
 ```bash
 cargo fmt --all && cargo clippy --all-targets -- -D warnings
 cargo test --no-default-features --features system,cloud
+cargo test --locked --no-default-features --features espeak-ng,googletrans --lib
 cargo doc --no-deps --document-private-items   # docs build is CI-enforced
 ```
 
@@ -100,4 +105,4 @@ builds for ~20 targets. Live cloud calls are exercised locally via
 ## Status & license
 
 Active development; the C ABI surface is additive-only in practice
-(see [docs/c-abi.md](docs/c-abi.md)). MIT — see [LICENSE](LICENSE).
+(see [docs/c-abi.md](docs/c-abi.md)). MIT. See [LICENSE](LICENSE) and [optional engine licenses](docs/third-party-licenses.md).
