@@ -1574,37 +1574,31 @@ pub(crate) fn static_voices(provider: &str) -> Option<Vec<Voice>> {
             voice("cosmo-01", "xAI Cosmo", Gender::Male, "xai", vec![en_us()]),
         ]),
         "upliftai" => {
-            let ur = || lang("ur-PK", "urd", "Urdu (Pakistan)");
-            Some(vec![
-                voice(
-                    "v_8eelc901",
-                    "UpliftAI Info/Education",
-                    Gender::Unknown,
-                    "upliftai",
-                    vec![ur()],
-                ),
-                voice(
-                    "v_30s70t3a",
-                    "UpliftAI Nostalgic News",
-                    Gender::Unknown,
-                    "upliftai",
-                    vec![ur()],
-                ),
-                voice(
-                    "v_yypgzenx",
-                    "UpliftAI Dada Jee",
-                    Gender::Unknown,
-                    "upliftai",
-                    vec![ur()],
-                ),
-                voice(
-                    "v_kwmp7zxt",
-                    "UpliftAI Gen Z",
-                    Gender::Unknown,
-                    "upliftai",
-                    vec![ur()],
-                ),
-            ])
+            // Snapshot of https://docs.upliftai.org/voices.json and the earlier
+            // voices at https://docs.upliftai.org/orator_voices (2026-12-11).
+            // The current catalog's accent field describes Urdu pronunciation.
+            let entries: Vec<(&str, &str, &str, &str)> =
+                serde_json::from_str(include_str!("upliftai_voices.json"))
+                    .expect("bundled UpliftAI voice catalog");
+            Some(
+                entries
+                    .into_iter()
+                    .map(|(id, name, gender, locale)| {
+                        let (iso, display) = match locale {
+                            "sd-PK" => ("snd", "Sindhi (Pakistan)"),
+                            "bal-PK" => ("bal", "Balochi (Pakistan)"),
+                            _ => ("urd", "Urdu (Pakistan)"),
+                        };
+                        voice(
+                            id,
+                            name,
+                            normalize_gender(gender),
+                            "upliftai",
+                            vec![lang(locale, iso, display)],
+                        )
+                    })
+                    .collect(),
+            )
         }
         "modelslab" => Some(vec![
             voice(

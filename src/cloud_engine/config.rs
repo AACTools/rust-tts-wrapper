@@ -277,11 +277,16 @@ pub fn build_config(id: &str, creds: &HashMap<String, String>) -> Option<CloudCo
             ..Default::default()
         }),
         "upliftai" => Some(CloudConfig {
-            synth_url: "https://api.upliftai.org/v1/tts".into(),
+            synth_url: "https://api.upliftai.org/v1/synthesis/text-to-speech".into(),
             auth_header: "Authorization".into(),
             auth_prefix: "Bearer ".into(),
-            voice_param: "voice".into(),
+            voice_param: "voiceId".into(),
+            default_voice: Some("v_8eelc901".into()),
             text_field: "text".into(),
+            extra_body: HashMap::from([(
+                "outputFormat".into(),
+                serde_json::json!("MP3_22050_128"),
+            )]),
             provider_id: "upliftai".into(),
             ..Default::default()
         }),
