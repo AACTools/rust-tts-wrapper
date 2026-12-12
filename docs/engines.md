@@ -418,33 +418,37 @@ front-end drops them).
   Voice, Qwen, ElevenLabs) is covered in
   [voice-cloning.md](voice-cloning.md).
 
-### eSpeak NG via the Rust CLI
+### Native eSpeak NG (GPL build)
 
-Build the wrapper with `--features espeak-ng` on Linux, macOS, or Windows.
-Install the separately distributed GPL-3.0-or-later Rust CLI with
-`cargo install espeak-ng --version 0.3.0 --no-default-features --bin espeak-ng-rs`
-and install the eSpeak NG voice data separately. The wrapper communicates with
-the executable over standard input and output.
+Enable `--features espeak-ng` on Linux, macOS, or Windows to link
+`espeak-ng-rs` directly. This feature is off by default. Distribute the
+combined build under GPL-3.0-or-later terms. See the
+[optional engine license notes](third-party-licenses.md) before distributing
+a wrapper library or downstream application built with this feature.
 
-Create engine `espeak-ng` with an empty configuration to find `espeak-ng-rs`
-on PATH. Use `executablePath` for a custom executable location and `dataPath`
-if eSpeak NG cannot discover the data directory itself. Voice IDs come from the
-installed voice files. Gender is unknown when the CLI has no gender metadata.
-The backend supports WAV, buffered PCM callbacks, rate, pitch, volume, and
-the CLI's native SSML markup mode. [Build the optional word-events CLI](../tools/espeak-ng-rs/)
-for measured plain-text word onsets. The wrapper detects it automatically.
-The stock CLI, SSML, and ambiguous offsets use estimates. Word events arrive
-in PCM order and are also available from `synth_with_boundaries`.
-Device playback, cancellation, and native SSML mark events are unavailable.
+Create the `espeak-ng` engine with `{"dataPath":"/path/to/espeak-ng-data"}`.
+If omitted, the library looks for voice data using `ESPEAK_DATA_PATH` and its
+usual data directory search. The feature links the synthesizer, and the voice
+data is installed separately. Voice IDs are relative voice-file paths.
+Gender is unknown when the voice data does not specify it.
 
-Run the local integration tests with stock and patched executables. Set
-`ESPEAK_TEST_EXECUTABLE` and `ESPEAK_TEST_DATA` to the installed paths.
-Set `ESPEAK_TEST_NATIVE_EVENTS=1` for the patched executable and leave it
-unset for the stock CLI.
+Rate, pitch, volume, WAV, and raw PCM are supported. Audio-only callbacks
+stream as the library renders clauses where upstream supports incremental
+synthesis. When word callbacks are registered, the wrapper buffers audio so
+each event arrives at its matching sample. Plain-text onsets use native sample
+positions. SSML and ambiguous source spans use estimates. SSML uses native
+markup processing. Device playback and native SSML mark events are unavailable.
+
+Run the local integration suite with installed voice data:
 
 ~~~sh
-cargo test --locked --no-default-features --features espeak-ng --test espeak_cli -- --include-ignored
+ESPEAK_TEST_DATA=/path/to/espeak-ng-data \
+  cargo test --locked --no-default-features --features espeak-ng --test espeak_native -- --include-ignored
 ~~~
+
+The dependency is pinned to the tested source revision from
+[eSpeak upstream PR #53](https://github.com/eugenehp/espeak-ng-rs/pull/53)
+until the sample-position API is released.
 
 ### Google Translate TTS (experimental)
 

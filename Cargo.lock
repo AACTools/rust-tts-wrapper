@@ -658,6 +658,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "espeak-ng"
+version = "0.3.0"
+source = "git+https://github.com/willwade/espeak-ng-rs.git?rev=33c168719b42fdd0e554939ec51f32b43138bc57#33c168719b42fdd0e554939ec51f32b43138bc57"
+dependencies = [
+ "bitflags 2.13.2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2187,6 +2196,7 @@ dependencies = [
  "cbindgen",
  "cc",
  "cpal",
+ "espeak-ng",
  "flate2",
  "floravox-core",
  "floravox-g2p 0.6.1",

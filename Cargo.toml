@@ -51,8 +51,8 @@ required-features = ["sherpaonnx"]
 # (feature + target_os).
 default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
-# Desktop bridge to a separately installed espeak-ng-rs executable.
-espeak-ng = []
+# Native eSpeak. Distribute builds with this feature under GPL-3.0-or-later.
+espeak-ng = ["dep:espeak-ng"]
 # Undocumented Google Translate consumer endpoint.
 googletrans = ["cloud"]
 # cloud-core: the pure provider shapes shared by native + wasm (config,
@@ -159,6 +159,10 @@ cloning = [
   "symphonia/alac",
   "reqwest/multipart",
 ]
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+# Pin upstream PR #53 until its sample-accurate word events are released.
+espeak-ng = { git = "https://github.com/willwade/espeak-ng-rs.git", rev = "33c168719b42fdd0e554939ec51f32b43138bc57", default-features = false, optional = true }
 
 [dependencies]
 reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"], default-features = false, optional = true }

@@ -211,15 +211,11 @@ fn create_engine_inner(
             ))]
             {
                 let credentials = parse_credentials(credentials_json);
-                let executable = credentials
-                    .get("executablePath")
-                    .filter(|path| !path.is_empty())
-                    .map_or_else(|| "espeak-ng-rs".into(), std::path::PathBuf::from);
                 let data_path = credentials
                     .get("dataPath")
                     .filter(|path| !path.is_empty())
                     .map(std::path::PathBuf::from);
-                return crate::espeak_engine::EspeakEngine::new(executable, data_path)
+                return crate::espeak_engine::EspeakEngine::new(data_path)
                     .map(|engine| Arc::new(engine) as Arc<dyn TtsEngine>)
                     .map_err(|error| EngineSetupError::not_available(engine_id, &error.0));
             }
@@ -486,9 +482,9 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
     ))]
     engines.push(EngineDescriptor {
         id: "espeak-ng".into(),
-        name: "eSpeak NG (Rust CLI)".into(),
+        name: "eSpeak NG (native GPL)".into(),
         needs_credentials: false,
-        credential_keys_json: r#"["executablePath","dataPath"]"#.into(),
+        credential_keys_json: r#"["dataPath"]"#.into(),
     });
 
     #[cfg(all(feature = "system", target_os = "linux"))]

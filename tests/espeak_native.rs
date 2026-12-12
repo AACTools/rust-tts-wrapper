@@ -7,11 +7,10 @@ use rust_tts_wrapper::{factory::create_engine, TtsEngine};
 use std::cell::RefCell;
 
 fn engine() -> std::sync::Arc<dyn TtsEngine> {
-    let executable = std::env::var("ESPEAK_TEST_EXECUTABLE").expect("set ESPEAK_TEST_EXECUTABLE");
     let data = std::env::var("ESPEAK_TEST_DATA").expect("set ESPEAK_TEST_DATA");
     create_engine(
         "espeak-ng",
-        &serde_json::json!({"executablePath": executable, "dataPath": data}).to_string(),
+        &serde_json::json!({"dataPath": data}).to_string(),
     )
     .expect("eSpeak engine")
 }
@@ -27,18 +26,16 @@ fn peak(wav: &[u8]) -> u16 {
 }
 
 #[test]
-fn invalid_executable_is_reported_during_setup() {
-    let error = create_engine(
-        "espeak-ng",
-        r#"{"executablePath":"./nonexistent-espeak-cli"}"#,
-    )
-    .expect_err("missing executable");
-    assert!(error.message.contains("espeak-ng-rs"));
+fn missing_voice_data_is_reported_during_setup() {
+    let empty = tempfile::tempdir().unwrap();
+    let config = serde_json::json!({"dataPath": empty.path()}).to_string();
+    let error = create_engine("espeak-ng", &config).expect_err("missing voice data");
+    assert!(error.message.contains("no voices found"));
 }
 
 #[test]
-#[ignore = "requires ESPEAK_TEST_EXECUTABLE and ESPEAK_TEST_DATA"]
-fn cli_lists_voices_and_applies_synthesis_controls() {
+#[ignore = "requires ESPEAK_TEST_DATA"]
+fn native_lists_voices_and_applies_synthesis_controls() {
     let engine = engine();
     let voices = engine.get_voices().unwrap();
     assert!(voices
@@ -79,14 +76,15 @@ fn cli_lists_voices_and_applies_synthesis_controls() {
             .unwrap(),
         normal[44..]
     );
-    assert!(engine.stop().is_err());
+    assert!(engine
+        .synth_to_wav(text, Some("not-a-voice"), 1.0, 1.0, 1.0)
+        .is_err());
 }
 
 #[test]
-#[ignore = "requires ESPEAK_TEST_EXECUTABLE and ESPEAK_TEST_DATA"]
-fn cli_word_events_align_with_pcm_and_ssml_falls_back() {
+#[ignore = "requires ESPEAK_TEST_DATA"]
+fn native_word_events_align_with_pcm_and_ssml_falls_back() {
     let engine = engine();
-    let measured = std::env::var("ESPEAK_TEST_NATIVE_EVENTS").as_deref() == Ok("1");
     let text = "Hello world, speak clearly.";
     let buffer = RefCell::new(Vec::new());
     let mut words = Vec::new();
@@ -114,10 +112,17 @@ fn cli_word_events_align_with_pcm_and_ssml_falls_back() {
         .unwrap();
     let wav = engine.synth_to_wav(text, None, 1.0, 1.0, 1.0).unwrap();
     assert_eq!(buffer.into_inner(), wav[44..]);
+    let data = std::env::var_os("ESPEAK_TEST_DATA").unwrap();
+    let native = espeak_ng::EspeakNg::with_data_dir("en", std::path::Path::new(&data)).unwrap();
+    let (_, _, native_words) = native.synth_with_word_events(text).unwrap();
     assert_eq!(words.len(), 4);
-    for (word, start, end, offset, length, estimated, sent) in words {
-        assert_eq!(estimated, !measured);
+    assert_eq!(words.len(), native_words.len());
+    for ((word, start, end, offset, length, estimated, sent), native_word) in
+        words.into_iter().zip(native_words)
+    {
+        assert!(!estimated);
         assert!(end >= start);
+        assert_eq!(sent / 2, native_word.start_sample);
         let offset = usize::try_from(offset).unwrap();
         assert_eq!(
             word,
@@ -136,9 +141,9 @@ fn cli_word_events_align_with_pcm_and_ssml_falls_back() {
         .unwrap();
     assert_eq!(buffered, wav[44..]);
     assert_eq!(timings.len(), 4);
-    assert!(timings.iter().all(|word| word.estimated != measured));
+    assert!(timings.iter().all(|word| !word.estimated));
     assert_eq!(faster.len(), timings.len());
-    assert!(faster.iter().all(|word| word.estimated != measured));
+    assert!(faster.iter().all(|word| !word.estimated));
     assert!(faster.last().unwrap().offset < timings.last().unwrap().offset);
 
     let ssml = "<speak>Hello <break time=\"800ms\"/> world.</speak>";
@@ -161,4 +166,48 @@ fn cli_word_events_align_with_pcm_and_ssml_falls_back() {
         )
         .unwrap();
     assert_eq!(estimated, vec![true, true]);
+}
+
+#[test]
+#[ignore = "requires ESPEAK_TEST_DATA"]
+fn audio_only_streams_and_can_be_cancelled() {
+    let engine = engine();
+    let text =
+        "Hello, this is sentence one. This is the second sentence. And here is the third sentence.";
+    let wav = engine.synth_to_wav(text, None, 1.0, 1.0, 1.0).unwrap();
+    let mut chunks = Vec::new();
+    engine
+        .speak_sync(
+            text,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            Some(&mut |chunk| chunks.push(chunk.to_vec())),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(chunks.len() > 1);
+    assert_eq!(chunks.concat(), wav[44..]);
+
+    let mut bytes = 0;
+    let error = engine
+        .speak(
+            text,
+            None,
+            1.0,
+            1.0,
+            1.0,
+            Some(&mut |chunk| {
+                bytes += chunk.len();
+                engine.stop().unwrap();
+            }),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(error.0.contains("cancelled"));
+    assert!((0..wav.len() - 44).contains(&bytes) && bytes > 0);
+    assert_eq!(engine.synth_to_wav(text, None, 1.0, 1.0, 1.0).unwrap(), wav);
 }

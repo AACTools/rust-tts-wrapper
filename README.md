@@ -84,8 +84,9 @@ locale names. Details in the [engines doc](docs/engines.md); local
 GGML engines need their C++ runtime built first
 ([`scripts/dev-stubs/`](scripts/dev-stubs/) has dev stubs).
 
-Opt-in engines include [eSpeak NG](docs/engines.md#espeak-ng-via-the-rust-cli),
-with an external CLI and optional measured word timing, and
+Opt-in engines include [native eSpeak NG](docs/engines.md#native-espeak-ng-gpl-build)
+for [GPL-compatible builds](docs/third-party-licenses.md), with measured
+plain-text word onsets, and
 [experimental Google Translate TTS](docs/engines.md#google-translate-tts-experimental).
 
 ## Development
