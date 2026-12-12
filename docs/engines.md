@@ -471,7 +471,11 @@ stream as the library renders clauses where upstream supports incremental
 synthesis. When word callbacks are registered, the wrapper buffers audio so
 each event arrives at its matching sample. Plain-text onsets use native sample
 positions. SSML and ambiguous source spans use estimates. SSML uses native
-markup processing. Device playback and native SSML mark events are unavailable.
+markup processing. Device playback and native SSML mark events are unavailable:
+`speak` with neither an audio nor a boundary callback returns an error, so pass
+a callback or use WAV/buffer synthesis. `stop()` cancels an utterance; a
+stopped utterance returns Ok with the audio delivered so far (the same
+convention as the other local engines).
 
 Run the local integration suite with installed voice data:
 
@@ -491,7 +495,8 @@ Voice listing combines the `gtts_rs` 0.1.0 language options with the existing
 TTS-Dataset language and regional options. Gender is unknown. The wrapper
 delivers PCM as each bounded request completes and can return a complete WAV.
 Word timings are estimated from each chunk's audio duration. SSML is reduced
-to plain text. Rate selects normal or slow speech. Volume is applied locally
+to plain text. Rate selects normal or slow speech (the service accepts only
+those two speeds, so the rate value is coarse by nature). Volume is applied locally
 to PCM. Pitch control and SSML marks are unavailable. Stop takes effect
 between requests and before delivering the current response. The wrapper uses
 its existing transport and decoder without depending on `gtts_rs` or its playback stack.

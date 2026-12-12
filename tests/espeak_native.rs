@@ -192,7 +192,9 @@ fn audio_only_streams_and_can_be_cancelled() {
     assert_eq!(chunks.concat(), wav[44..]);
 
     let mut bytes = 0;
-    let error = engine
+    // A stopped utterance is a success with the audio delivered so far
+    // (the phonon / qwen3-local convention).
+    engine
         .speak(
             text,
             None,
@@ -206,8 +208,7 @@ fn audio_only_streams_and_can_be_cancelled() {
             None,
             None,
         )
-        .unwrap_err();
-    assert!(error.0.contains("cancelled"));
+        .expect("a stopped utterance returns Ok");
     assert!((0..wav.len() - 44).contains(&bytes) && bytes > 0);
     assert_eq!(engine.synth_to_wav(text, None, 1.0, 1.0, 1.0).unwrap(), wav);
 }

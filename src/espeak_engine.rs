@@ -99,6 +99,11 @@ impl EspeakEngine {
             Err(engine_error("synthesis cancelled"))
         }
     }
+
+    /// True when `stop()` ran since `generation` was read.
+    fn stopped(&self, generation: u64) -> bool {
+        generation != self.generation.load(Ordering::Relaxed)
+    }
 }
 
 fn engine_error(error: impl std::fmt::Display) -> TtsError {
@@ -223,24 +228,32 @@ impl TtsEngine for EspeakEngine {
         let markup = text.trim_start().starts_with("<speak");
         let engine = self.configure(voice, rate, pitch, volume, text)?;
         if on_boundary.is_none() {
-            engine
-                .synth_streaming(text, |samples, _| {
-                    if self.check_running(generation).is_ok() {
-                        if let Some(callback) = &mut on_audio {
-                            if !samples.is_empty() {
-                                callback(&pcm_bytes(samples));
-                            }
+            let streamed = engine.synth_streaming(text, |samples, _| {
+                if self.check_running(generation).is_ok() {
+                    if let Some(callback) = &mut on_audio {
+                        if !samples.is_empty() {
+                            callback(&pcm_bytes(samples));
                         }
                     }
-                    self.check_running(generation).is_err()
-                })
-                .map_err(engine_error)?;
-            return self.check_running(generation);
+                }
+                self.check_running(generation).is_err()
+            });
+            return match streamed {
+                Ok(_) => Ok(()),
+                // A stop aborts the loop through the callback; upstream
+                // may report that as an error. The audio delivered so
+                // far stands, so a stopped utterance is a success (the
+                // phonon / qwen3-local convention).
+                Err(_) if self.stopped(generation) => Ok(()),
+                Err(e) => Err(engine_error(e)),
+            };
         }
         // Upstream only attaches events to the final streaming chunk. Buffer
         // when timings are requested so they precede their matching PCM.
         let (samples, hz, events) = engine.synth_with_word_events(text).map_err(engine_error)?;
-        self.check_running(generation)?;
+        if self.stopped(generation) {
+            return Ok(()); // stopped while synthesizing: nothing handed out
+        }
         let pcm = pcm_bytes(&samples);
         if !markup && usable_events(text, samples.len(), &events) {
             if let Some(callback) = &mut on_boundary {
@@ -256,7 +269,7 @@ impl TtsEngine for EspeakEngine {
             };
             crate::estimated_pcm::deliver(&pcm, hz, words, 0, 0.0, &mut on_audio, &mut on_boundary);
         }
-        self.check_running(generation)
+        Ok(())
     }
 
     fn synth_to_wav(
