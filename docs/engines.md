@@ -473,9 +473,9 @@ each event arrives at its matching sample. Plain-text onsets use native sample
 positions. SSML and ambiguous source spans use estimates. SSML uses native
 markup processing. Device playback and native SSML mark events are unavailable:
 `speak` with neither an audio nor a boundary callback returns an error, so pass
-a callback or use WAV/buffer synthesis. `stop()` cancels an utterance; a
-stopped utterance returns Ok with the audio delivered so far (the same
-convention as the other local engines).
+a callback or use WAV/buffer synthesis. A stopped callback utterance returns
+success with the audio delivered so far. If WAV synthesis is stopped, it
+returns a cancellation error instead of producing an incomplete file.
 
 Run the local integration suite with installed voice data:
 

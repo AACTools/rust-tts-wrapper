@@ -212,3 +212,33 @@ fn audio_only_streams_and_can_be_cancelled() {
     assert!((0..wav.len() - 44).contains(&bytes) && bytes > 0);
     assert_eq!(engine.synth_to_wav(text, None, 1.0, 1.0, 1.0).unwrap(), wav);
 }
+
+#[test]
+#[ignore = "requires ESPEAK_TEST_DATA"]
+fn stopping_from_a_word_callback_suppresses_remaining_events_and_audio() {
+    let engine = engine();
+    for text in [
+        "Hello world, speak clearly.",
+        "<speak>Hello world, speak clearly.</speak>",
+    ] {
+        let mut words = 0;
+        let mut audio = 0;
+        engine
+            .speak_sync(
+                text,
+                None,
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut |chunk| audio += chunk.len()),
+                Some(&mut |_, _, _, _, _, _| {
+                    words += 1;
+                    engine.stop().unwrap();
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(words, 1);
+        assert_eq!(audio, 0);
+    }
+}

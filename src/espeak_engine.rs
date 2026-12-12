@@ -93,10 +93,10 @@ impl EspeakEngine {
     }
 
     fn check_running(&self, generation: u64) -> TtsResult<()> {
-        if generation == self.generation.load(Ordering::Relaxed) {
-            Ok(())
-        } else {
+        if self.stopped(generation) {
             Err(engine_error("synthesis cancelled"))
+        } else {
+            Ok(())
         }
     }
 
@@ -216,7 +216,7 @@ impl TtsEngine for EspeakEngine {
         pitch: f32,
         volume: f32,
         mut on_audio: Option<OnAudioCallback>,
-        mut on_boundary: Option<OnBoundaryCallback>,
+        on_boundary: Option<OnBoundaryCallback>,
         _on_mark: Option<OnMarkCallback>,
     ) -> TtsResult<()> {
         if on_audio.is_none() && on_boundary.is_none() {
@@ -227,27 +227,19 @@ impl TtsEngine for EspeakEngine {
         let generation = self.generation.load(Ordering::Relaxed);
         let markup = text.trim_start().starts_with("<speak");
         let engine = self.configure(voice, rate, pitch, volume, text)?;
-        if on_boundary.is_none() {
-            let streamed = engine.synth_streaming(text, |samples, _| {
-                if self.check_running(generation).is_ok() {
-                    if let Some(callback) = &mut on_audio {
-                        if !samples.is_empty() {
+        let Some(boundary) = on_boundary else {
+            engine
+                .synth_streaming(text, |samples, _| {
+                    if !self.stopped(generation) && !samples.is_empty() {
+                        if let Some(callback) = &mut on_audio {
                             callback(&pcm_bytes(samples));
                         }
                     }
-                }
-                self.check_running(generation).is_err()
-            });
-            return match streamed {
-                Ok(_) => Ok(()),
-                // A stop aborts the loop through the callback; upstream
-                // may report that as an error. The audio delivered so
-                // far stands, so a stopped utterance is a success (the
-                // phonon / qwen3-local convention).
-                Err(_) if self.stopped(generation) => Ok(()),
-                Err(e) => Err(engine_error(e)),
-            };
-        }
+                    self.stopped(generation)
+                })
+                .map_err(engine_error)?;
+            return Ok(());
+        };
         // Upstream only attaches events to the final streaming chunk. Buffer
         // when timings are requested so they precede their matching PCM.
         let (samples, hz, events) = engine.synth_with_word_events(text).map_err(engine_error)?;
@@ -255,19 +247,39 @@ impl TtsEngine for EspeakEngine {
             return Ok(()); // stopped while synthesizing: nothing handed out
         }
         let pcm = pcm_bytes(&samples);
-        if !markup && usable_events(text, samples.len(), &events) {
-            if let Some(callback) = &mut on_boundary {
-                deliver_native(&pcm, hz, &events, &mut on_audio, callback);
+        let mut audio = |chunk: &[u8]| {
+            if !self.stopped(generation) {
+                if let Some(callback) = &mut on_audio {
+                    callback(chunk);
+                }
             }
+        };
+        let mut words = |word: &str, start, end, offset, length, estimated| {
+            if !self.stopped(generation) {
+                boundary(word, start, end, offset, length, estimated);
+            }
+        };
+        let mut audio_cb: Option<OnAudioCallback> = Some(&mut audio);
+        let mut word_cb: OnBoundaryCallback = &mut words;
+        if !markup && usable_events(text, samples.len(), &events) {
+            deliver_native(&pcm, hz, &events, &mut audio_cb, &mut word_cb);
         } else {
             let plain;
-            let words = if markup {
+            let text = if markup {
                 plain = strip_ssml_to_text(text);
                 plain.as_str()
             } else {
                 text
             };
-            crate::estimated_pcm::deliver(&pcm, hz, words, 0, 0.0, &mut on_audio, &mut on_boundary);
+            crate::estimated_pcm::deliver(
+                &pcm,
+                hz,
+                text,
+                0,
+                0.0,
+                &mut audio_cb,
+                &mut Some(word_cb),
+            );
         }
         Ok(())
     }
