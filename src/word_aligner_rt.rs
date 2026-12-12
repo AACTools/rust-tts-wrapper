@@ -47,13 +47,40 @@ pub struct WordAligner {
 }
 
 /// Normalize text the way the reference does for Latin input:
-/// lowercase, strip everything outside `a-z' `.
+/// lowercase, fold Latin diacritics to their base letters (the uroman
+/// Latin passthrough), strip everything outside `a-z' `.
+///
+/// The folding is load-bearing (#165): dropping an accented character
+/// instead of folding it split one word into two CTC spans
+/// (`coração` → `cora` + `o`), mis-aligning every accented word in
+/// Portuguese/Spanish/French/German…
 #[must_use]
 pub fn normalize_text(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
     let lowered = text.to_lowercase();
-    let mut out = String::with_capacity(lowered.len());
+    // NFD decomposition turns é/ü/ñ/ç into base letter + combining
+    // mark; the marks are dropped and the letters stay. Letters with
+    // no decomposition get the small uroman-style table.
+    let mut folded = String::with_capacity(lowered.len());
+    for ch in lowered.nfd() {
+        if unicode_normalization::char::is_combining_mark(ch) {
+            continue;
+        }
+        match ch {
+            'ß' => folded.push_str("ss"),
+            'æ' => folded.push_str("ae"),
+            'œ' => folded.push_str("oe"),
+            'ø' => folded.push('o'),
+            'đ' | 'ð' => folded.push('d'),
+            'ł' => folded.push('l'),
+            'ı' => folded.push('i'),
+            'þ' => folded.push_str("th"),
+            other => folded.push(other),
+        }
+    }
+    let mut out = String::with_capacity(folded.len());
     let mut last_space = true;
-    for ch in lowered.chars() {
+    for ch in folded.chars() {
         if ch.is_ascii_lowercase() || ch == '\'' {
             out.push(ch);
             last_space = false;
@@ -223,6 +250,22 @@ mod tests {
         );
         assert_eq!(normalize_text("It's fine."), "it's fine");
         assert_eq!(normalize_text("  spaced   out  "), "spaced out");
+    }
+
+    #[test]
+    fn accents_fold_to_base_letters() {
+        // #165: one word stays one word.
+        assert_eq!(normalize_text("coração"), "coracao");
+        assert_eq!(normalize_text("über"), "uber");
+        assert_eq!(normalize_text("naïve"), "naive");
+        assert_eq!(normalize_text("piñata"), "pinata");
+        assert_eq!(normalize_text("français"), "francais");
+        assert_eq!(normalize_text("straße"), "strasse");
+        assert_eq!(normalize_text("smørrebrød"), "smorrebrod");
+        assert_eq!(normalize_text("łódź"), "lodz");
+        // CJK has no Latin folding and is still dropped (uroman needed
+        // for it, not ported) — never a split word boundary.
+        assert_eq!(normalize_text("你好 world"), "world");
     }
 
     #[test]
