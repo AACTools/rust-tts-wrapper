@@ -283,7 +283,18 @@ fn create_engine_inner(
         "qwen3-local" => {
             #[cfg(feature = "qwen3-local")]
             {
-                let creds = parse_credentials(credentials_json);
+                let mut creds = parse_credentials(credentials_json);
+                // #102/#180: a bare modelId resolves to an installed
+                // checkpoint folder; an explicit modelsDir still wins.
+                if creds.get("modelsDir").is_none_or(String::is_empty) {
+                    if let Some(model_id) = creds.get("modelId").cloned() {
+                        if let Some(dir) =
+                            crate::qwen3_model_source::resolve_installed_files(&model_id)
+                        {
+                            creds.insert("modelsDir".to_string(), dir);
+                        }
+                    }
+                }
                 return match Qwen3LocalEngine::new(&creds) {
                     Ok(engine) => Ok(Arc::new(engine)),
                     Err(e) => Err(fielded_setup_error(engine_id, &creds, e.0)),
@@ -359,7 +370,18 @@ fn create_engine_inner(
             #[cfg(feature = "phonon")]
             {
                 use crate::phonon_engine::{PhononEngine, PhononParams};
-                let creds = parse_credentials(credentials_json);
+                let mut creds = parse_credentials(credentials_json);
+                // #102/#180: a bare modelId resolves to an installed
+                // checkpoint folder; explicit modelPath still wins.
+                if creds.get("modelPath").is_none_or(String::is_empty) {
+                    if let Some(model_id) = creds.get("modelId").cloned() {
+                        if let Some(dir) =
+                            crate::phonon_model_source::resolve_installed_files(&model_id)
+                        {
+                            creds.insert("modelPath".to_string(), dir);
+                        }
+                    }
+                }
                 if creds.get("modelPath").is_none_or(String::is_empty) {
                     return Err(EngineSetupError::new(
                         TtsErrorCode::MissingConfiguration,

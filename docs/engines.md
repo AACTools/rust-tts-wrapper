@@ -314,6 +314,31 @@ CC-BY-NC material: credit Gradium, link the licence, say what you
 changed. Commercial products should ship the 31m English model or
 obtain their own licence.
 
+### Combining offline engines in one process (#181)
+
+Qwen3-local and OmniVoice-local each link their own GGML. With the
+usual shared GGML builds, the two `libggml` sets share symbol names
+and one engine's calls bind to the other's implementation: model
+loading fails (`tensor name ... is too long`) or synthesis crashes.
+Either engine alone works.
+
+Build the engine libraries with **static GGML and hidden archive
+symbols** to keep them isolated (verified with both engines
+synthesizing in one process):
+
+```sh
+cmake -B build-static -DCMAKE_BUILD_TYPE=Release \
+    -DOMNIVOICE_SHARED=ON -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
+cmake --build build-static
+```
+
+`--exclude-libs,ALL` hides the symbols pulled from the static GGML
+archives; `-Bsymbolic` binds the library's internal references
+locally. `tests/dual_offline_engines.rs` is the env-gated
+reproduction.
+
 ### floravox
 
 [floravox](https://github.com/AACTools/floravox) (Apache-2.0 OR MIT,

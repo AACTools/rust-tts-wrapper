@@ -359,6 +359,10 @@ pub fn sources() -> Vec<&'static dyn ModelSource> {
     v.push(&crate::floravox_model_source::FLORAVOX_SOURCE);
     #[cfg(feature = "omnivoice-local")]
     v.push(&crate::omnivoice_model_source::OMNIVOICE_SOURCE);
+    #[cfg(feature = "phonon")]
+    v.push(&crate::phonon_model_source::PHONON_SOURCE);
+    #[cfg(feature = "qwen3-local")]
+    v.push(&crate::qwen3_model_source::QWEN3_SOURCE);
     v
 }
 
@@ -433,7 +437,9 @@ pub fn find_source(
 #[cfg(any(
     feature = "sherpaonnx",
     feature = "floravox",
-    feature = "omnivoice-local"
+    feature = "omnivoice-local",
+    feature = "phonon",
+    feature = "qwen3-local"
 ))]
 pub(crate) mod install {
     use super::{CancelFn, InstallError, ProgressFn};

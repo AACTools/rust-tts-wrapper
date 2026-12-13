@@ -74,7 +74,11 @@ ssml-phoneme = ["byt5-p2g", "ssml-expand"]
 # engine we ship. Code MIT OR Apache-2.0; the English 31m model is
 # Apache-2.0, the 15-language 40m models are CC-BY-NC 4.0 (user-supplied
 # artifacts) and voices carry their own terms — see docs/engines.md.
-phonon = ["dep:ptts"]
+phonon = [
+  "dep:ptts",
+  # the model installer (#102/#180): shared machinery + HF downloads
+  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+]
 
 # wrapper-level <say-as> expansion (characters/cardinal/ordinal/date/
 # time/currency/telephone -> spoken words) for engines without native
@@ -151,7 +155,12 @@ display_names = ["dep:icu_displaynames", "dep:icu_locid"]
 # clones and builds predict-woo/qwen3-tts.cpp). Opt-in like
 # speech-dispatcher: enabling the feature without the lib fails the
 # build with instructions.
-qwen3-local = ["dep:base64", "ssml-expand"]
+qwen3-local = [
+  "dep:base64",
+  "ssml-expand",
+  # the model installer (#102/#180): adopt + catalogue machinery
+  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+]
 # Voice cloning: VoiceIdentity/VoiceCloning trait, LJSpeech corpus, Apple
 # Personal Voice export import, and enrollment clients for the instant
 # cloners (Qwen voice-enrollment, ElevenLabs IVC). Needs cloud (HTTP +

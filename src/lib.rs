@@ -78,6 +78,8 @@ pub mod omnivoice_local_support;
 pub mod omnivoice_stream;
 #[cfg(feature = "phonon")]
 pub mod phonon_engine;
+#[cfg(feature = "phonon")]
+pub mod phonon_model_source;
 #[cfg(feature = "ssml-expand")]
 pub mod ssml_expand;
 
@@ -159,6 +161,8 @@ pub mod qwen3_stream;
 /// `emb:` handle from the cloning cloner) as the voice string.
 #[cfg(feature = "qwen3-local")]
 pub mod qwen3_local_engine;
+#[cfg(feature = "qwen3-local")]
+pub mod qwen3_model_source;
 #[cfg(all(feature = "system", target_os = "linux"))]
 mod system_engine;
 pub mod timeline;
