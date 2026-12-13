@@ -101,6 +101,23 @@ pub fn parse_credentials(credentials_json: &str) -> std::collections::HashMap<St
         .collect()
 }
 
+/// Phonon: when the caller selected a checkpoint by `modelId` alone
+/// (the generic create-for-model path passes no language), default the
+/// normalization language from the checkpoint's registry locale.
+/// An explicit `language` credential always wins. Without this every
+/// checkpoint opened by id spoke with English normalization and
+/// reported `en` (issue #190).
+#[cfg(feature = "phonon")]
+fn insert_phonon_language_from_model_id(creds: &mut std::collections::HashMap<String, String>) {
+    if creds.get("language").is_none_or(String::is_empty) {
+        if let Some(model_id) = creds.get("modelId").cloned() {
+            if let Some(locale) = crate::phonon_model_source::locale_for_id(&model_id) {
+                creds.insert("language".to_string(), locale.to_string());
+            }
+        }
+    }
+}
+
 // The unused-import warning is a false positive — TtsEngine is a trait used as a dyn bound.
 #[cfg(all(feature = "avsynth", target_os = "macos"))]
 use crate::avsynth_engine::AvSynthEngine;
@@ -371,6 +388,7 @@ fn create_engine_inner(
             {
                 use crate::phonon_engine::{PhononEngine, PhononParams};
                 let mut creds = parse_credentials(credentials_json);
+                insert_phonon_language_from_model_id(&mut creds);
                 // #102/#180: a bare modelId resolves to an installed
                 // checkpoint folder; explicit modelPath still wins.
                 if creds.get("modelPath").is_none_or(String::is_empty) {
@@ -878,5 +896,30 @@ mod credentials_tests {
         assert_eq!(creds.len(), 5);
         assert_eq!(creds.get("count").map(String::as_str), Some("3"));
         assert_eq!(creds.get("ratio").map(String::as_str), Some("0.5"));
+    }
+
+    /// Issue #190: creating a Phonon engine by modelId alone (the
+    /// generic create-for-model path) must select the checkpoint's
+    /// language, not default to English.
+    #[cfg(feature = "phonon")]
+    #[test]
+    fn phonon_model_id_infers_checkpoint_language() {
+        use std::collections::HashMap;
+        let mut creds = HashMap::from([("modelId".to_string(), "phonon-40m-es".to_string())]);
+        super::insert_phonon_language_from_model_id(&mut creds);
+        assert_eq!(creds.get("language").map(String::as_str), Some("es"));
+
+        // An explicit language always wins over the checkpoint's.
+        let mut creds = HashMap::from([
+            ("modelId".to_string(), "phonon-40m-es".to_string()),
+            ("language".to_string(), "de".to_string()),
+        ]);
+        super::insert_phonon_language_from_model_id(&mut creds);
+        assert_eq!(creds.get("language").map(String::as_str), Some("de"));
+
+        // Unknown id: nothing invented.
+        let mut creds = HashMap::from([("modelId".to_string(), "phonon-40m-xx".to_string())]);
+        super::insert_phonon_language_from_model_id(&mut creds);
+        assert!(!creds.contains_key("language"));
     }
 }

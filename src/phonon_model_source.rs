@@ -554,6 +554,14 @@ fn row_for(id: &str) -> Option<Row> {
     rows().into_iter().find(|r| r.id == id)
 }
 
+/// The checkpoint language for a model id (`phonon-40m-es` → `es`), for
+/// callers that select a checkpoint by id alone (the generic
+/// create-for-model path passes no language). Callers with an explicit
+/// language keep theirs — this is only the default.
+pub(crate) fn locale_for_id(id: &str) -> Option<&'static str> {
+    rows().into_iter().find(|r| r.id == id).map(|r| r.locale)
+}
+
 fn entry_for(row: &Row) -> ModelEntry {
     let is_installed = installed(row.id);
     let has_sha = row.files.iter().all(|f| !f.sha256.is_empty()) && !row.files.is_empty();
@@ -880,6 +888,15 @@ mod tests {
         if !e.installed {
             assert!(matches!(e.availability, Availability::Blocked { .. }));
         }
+    }
+
+    #[test]
+    fn locale_for_id_matches_checkpoint_languages() {
+        assert_eq!(locale_for_id("phonon-40m-es"), Some("es"));
+        assert_eq!(locale_for_id("phonon-40m-pl"), Some("pl"));
+        assert_eq!(locale_for_id("phonon-40m-en"), Some("en"));
+        assert_eq!(locale_for_id("phonon-31m-en"), Some("en"));
+        assert_eq!(locale_for_id("phonon-40m-xx"), None);
     }
 
     /// Approved access, end to end: install a gated checkpoint with the
