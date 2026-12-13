@@ -156,7 +156,7 @@ jobs:
           # --- Core builds (strict: failures block the release) ---
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            features: "system,cloud,cloning"
+            features: "system,cloud,cloning,phonon"
             label: "system-cloud-x86_64-linux"
             lib_ext: so
           - target: aarch64-unknown-linux-gnu
@@ -208,7 +208,7 @@ jobs:
             # have NO phoneme source on Windows — no codepoints
             # front-end, no bundle provisioning, no generated lexicon
             # (the macOS XCFramework always had it; the DLL didn't).
-            features: "sapi,cloud,sherpaonnx,sherpa-g2p,qwen3-local,omnivoice-local,pocket-timing,cloning"
+            features: "sapi,cloud,sherpaonnx,sherpa-g2p,qwen3-local,omnivoice-local,pocket-timing,cloning,phonon"
             label: "sapi-cloud-sherpaonnx-x86_64-windows"
             lib_ext: dll
             offline_engines: true
@@ -235,7 +235,7 @@ jobs:
             # The flagship mac artifact: every offline engine (GH #62),
             # pocket with real word timings, lexicon-tier G2P, and the
             # cloning/corpus tooling (Apple Personal Voice import).
-            features: "avsynth,cloud,floravox,floravox-lexicons,qwen3-local,omnivoice-local,pocket-timing,cloning"
+            features: "avsynth,cloud,floravox,floravox-lexicons,qwen3-local,omnivoice-local,pocket-timing,cloning,phonon"
             label: "avsynth-cloud-floravox-aarch64-macos"
             lib_ext: dylib
             allow_failure: true
