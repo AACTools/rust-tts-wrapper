@@ -133,6 +133,8 @@ jobs:
           cargo test --locked --no-default-features --features ${{ matrix.engine }} --lib
 
   macos-build:
+    # macOS runners are reserved for releases (they are expensive)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -156,13 +158,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            targets: "aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android"
-            android: true
-          - os: macos-latest
-            targets: "aarch64-apple-ios aarch64-apple-ios-sim"
-            android: false
+        # macOS runners are reserved for releases: the iOS leg is
+        # dropped on PR/push runs.
+        include: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && fromJSON('[{"os":"ubuntu-latest","targets":"aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android","android":true},{"os":"macos-latest","targets":"aarch64-apple-ios aarch64-apple-ios-sim","android":false}]') || fromJSON('[{"os":"ubuntu-latest","targets":"aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android","android":true}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
