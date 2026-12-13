@@ -220,6 +220,9 @@ function loadLibrary(explicitPath) {
     tts_free_string: optional("void tts_free_string(void *s)"),
     tts_get_engine_setups_json: optional("void *tts_get_engine_setups_json()"),
     tts_check_credentials: optional("int32_t tts_check_credentials(void *ctx)"),
+    // #179: the full language array per voice (the scalar struct carries
+    // only the first). Optional so an older library still loads.
+    tts_get_voices_json: optional("void *tts_get_voices_json(void *ctx)"),
   };
   const needParity = (name) => {
     if (!parity[name]) throw new Error(PARITY_PRECEDES);
@@ -479,7 +482,21 @@ class TtsClient extends EventEmitter {
 
   // --- enumeration -------------------------------------------------------
 
-  /** @returns {{id:string,name:string,language:string,gender:string,engine:string}[]} */
+  /** The voices JSON (or null when the library predates it). */
+  _voicesJson() {
+    const fn = this._abi.parity.fns.tts_get_voices_json;
+    if (!fn || !this._abi.parity.fns.tts_free_string) return null;
+    const ptr = fn(this._ctx);
+    if (!ptr) return null;
+    try {
+      // readOwnedCString decodes and frees the pointer.
+      return JSON.parse(readOwnedCString(this._abi, ptr));
+    } catch {
+      return null;
+    }
+  }
+
+  /** @returns {{id:string,name:string,language:string,gender:string,engine:string,defaultLanguage?:string,languages?:{bcp47:string,iso639_3:string,display:string}[]}[]} */
   getVoices() {
     this._throwIfClosed();
     const out = [null];
@@ -491,13 +508,23 @@ class TtsClient extends EventEmitter {
     if (!arr || count <= 0) return [];
     try {
       const voices = koffi.decode(arr, this._abi.TtsVoice, count);
-      return voices.map((v) => ({
+      const scalar = voices.map((v) => ({
         id: cstr(v.id),
         name: cstr(v.name),
         language: cstr(v.language),
         gender: cstr(v.gender),
         engine: cstr(v.engine),
       }));
+      // #179: attach the full language array + default locale when the
+      // native library exposes it (same order/identity as the scalar list).
+      const jsonVoices = this._voicesJson();
+      if (jsonVoices) {
+        for (let i = 0; i < scalar.length && i < jsonVoices.length; i++) {
+          scalar[i].defaultLanguage = jsonVoices[i].defaultLanguage;
+          scalar[i].languages = jsonVoices[i].languages;
+        }
+      }
+      return scalar;
     } finally {
       this._abi.protos.tts_free_voices(arr, count);
     }

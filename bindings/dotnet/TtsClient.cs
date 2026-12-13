@@ -90,6 +90,8 @@ public static class Native
     [DllImport(Lib)] public static extern uint tts_get_last_error_code(IntPtr ctx);
     [DllImport(Lib)] public static extern IntPtr tts_get_last_error_detail_json(IntPtr ctx);
     [DllImport(Lib)] public static extern void tts_free_string(IntPtr s);
+    // #179: the full language array per voice (ABI-additive).
+    [DllImport(Lib)] public static extern IntPtr tts_get_voices_json(IntPtr ctx);
     [DllImport(Lib)] public static extern IntPtr tts_get_engine_setups_json();
     [DllImport(Lib)] public static extern int tts_check_credentials(IntPtr ctx);
 
@@ -151,15 +153,39 @@ public struct TtsEngineInfoNative
 }
 
 /// <summary>
+/// One language of a voice (#179): BCP-47 tag, ISO 639-3 code and the
+/// human-readable display name.
+/// </summary>
+public sealed class TtsLanguage
+{
+    public string Bcp47 { get; }
+    public string Iso639_3 { get; }
+    public string Display { get; }
+
+    public TtsLanguage(string bcp47, string iso639_3, string display)
+    {
+        Bcp47 = bcp47; Iso639_3 = iso639_3; Display = display;
+    }
+
+    public override string ToString() => $"{Display} [{Bcp47}]";
+}
+
+/// <summary>
 /// High-level voice descriptor returned by <see cref="TtsClient.GetVoices"/>.
 /// </summary>
 public sealed class TtsVoice
 {
     public string Id { get; }
     public string Name { get; }
+    /// <summary>The first (default) language, as the scalar C ABI reports it.</summary>
     public string Language { get; }
     public string Gender { get; }
     public string Engine { get; }
+    /// <summary>The default locale's BCP-47 tag (#179).</summary>
+    public string DefaultLanguage { get; internal set; } = "";
+    /// <summary>The FULL language array (#179) — <see cref="Language"/>
+    /// carries only the first entry.</summary>
+    public List<TtsLanguage> Languages { get; } = new();
 
     public TtsVoice(string id, string name, string language, string gender, string engine)
     {
@@ -538,7 +564,54 @@ public class TtsClient : IDisposable
         ThrowIfDisposed();
         if (Native.tts_get_voices(_ctx, out IntPtr arr, out int count) != 0)
             throw CreateException();
-        return MarshalVoiceArray(arr, count);
+        var voices = MarshalVoiceArray(arr, count);
+        // #179: attach the full language array + default locale when the
+        // native library exposes it (older builds without the symbol keep
+        // the scalar-only behavior).
+        try
+        {
+            IntPtr ptr = Native.tts_get_voices_json(_ctx);
+            if (ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    MergeLanguages(voices, Marshal.PtrToStringUTF8(ptr) ?? "[]");
+                }
+                finally
+                {
+                    Native.tts_free_string(ptr);
+                }
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // native library predates #179
+        }
+        return voices;
+    }
+
+    /// <summary>
+    /// Copy the language array from the voices JSON onto the matching
+    /// voice objects (by index, the ABI's order). Split out so it can be
+    /// tested without the native library (#179).
+    /// </summary>
+    internal static void MergeLanguages(List<TtsVoice> voices, string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        int i = 0;
+        foreach (var entry in doc.RootElement.EnumerateArray())
+        {
+            if (i >= voices.Count) break;
+            if (entry.TryGetProperty("defaultLanguage", out var def))
+                voices[i].DefaultLanguage = def.GetString() ?? "";
+            if (entry.TryGetProperty("languages", out var langs))
+                foreach (var l in langs.EnumerateArray())
+                    voices[i].Languages.Add(new TtsLanguage(
+                        l.GetProperty("bcp47").GetString() ?? "",
+                        l.GetProperty("iso639_3").GetString() ?? "",
+                        l.GetProperty("display").GetString() ?? ""));
+            i++;
+        }
     }
 
     /// <summary>List all engines compiled into this build.</summary>

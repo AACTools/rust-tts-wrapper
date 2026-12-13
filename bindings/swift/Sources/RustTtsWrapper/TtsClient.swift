@@ -14,20 +14,44 @@ typealias TtsVoiceC = tts_voice
 typealias TtsEngineInfoC = tts_engine_info
 #endif
 
+/// One language of a voice (#179): BCP-47 tag, ISO 639-3 code and the
+/// human-readable display name.
+public struct TtsLanguage: Sendable, Hashable {
+    public let bcp47: String
+    public let iso639_3: String
+    public let display: String
+
+    public init(bcp47: String, iso639_3: String, display: String) {
+        self.bcp47 = bcp47
+        self.iso639_3 = iso639_3
+        self.display = display
+    }
+}
+
 /// High-level voice descriptor returned by `TtsClient.getVoices()`.
 public struct TtsVoice: Sendable, Hashable {
     public let id: String
     public let name: String
+    /// The first (default) language, as the scalar C ABI reports it.
     public let language: String
     public let gender: String
     public let engine: String
+    /// The default locale's BCP-47 tag (#179).
+    public let defaultLanguage: String
+    /// The FULL language array (#179) — `language` carries only the first.
+    public let languages: [TtsLanguage]
 
-    public init(id: String, name: String, language: String, gender: String, engine: String) {
+    public init(
+        id: String, name: String, language: String, gender: String, engine: String,
+        defaultLanguage: String = "", languages: [TtsLanguage] = []
+    ) {
         self.id = id
         self.name = name
         self.language = language
         self.gender = gender
         self.engine = engine
+        self.defaultLanguage = defaultLanguage
+        self.languages = languages
     }
 }
 
@@ -713,16 +737,42 @@ public final class TtsClient: @unchecked Sendable {
         guard let arr, count > 0 else { return [] }
         defer { tts_free_voices(arr, count) }
 
+        // #179: the full language array + default locale (the scalar
+        // struct carries only the first language).
+        var detailed: [[String: Any]] = []
+        if let jsonPtr = tts_get_voices_json(ctx) {
+            defer { tts_free_string(jsonPtr) }
+            let json = String(cString: jsonPtr)
+            if let data = json.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                detailed = parsed
+            }
+        }
+
         var voices: [TtsVoice] = []
         voices.reserveCapacity(Int(count))
         for i in 0..<Int(count) {
             let v = arr[i]
+            var defaultLanguage = ""
+            var languages: [TtsLanguage] = []
+            if i < detailed.count {
+                defaultLanguage = detailed[i]["defaultLanguage"] as? String ?? ""
+                for l in detailed[i]["languages"] as? [[String: Any]] ?? [] {
+                    languages.append(TtsLanguage(
+                        bcp47: l["bcp47"] as? String ?? "",
+                        iso639_3: l["iso639_3"] as? String ?? "",
+                        display: l["display"] as? String ?? ""
+                    ))
+                }
+            }
             voices.append(TtsVoice(
                 id: cStringPtr(v.id),
                 name: cStringPtr(v.name),
                 language: cStringPtr(v.language),
                 gender: cStringPtr(v.gender),
-                engine: cStringPtr(v.engine)
+                engine: cStringPtr(v.engine),
+                defaultLanguage: defaultLanguage,
+                languages: languages
             ))
         }
         return voices
