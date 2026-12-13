@@ -159,6 +159,17 @@ jobs:
             features: "system,cloud,cloning,phonon"
             label: "system-cloud-x86_64-linux"
             lib_ext: so
+          # The offline-engine Linux distribution (#187): both native
+          # offline engines + Phonon in one wrapper, with the isolated
+          # engine libraries from offline-engine-libs. The small
+          # system/cloud artifact above stays.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            features: "system,cloud,cloning,qwen3-local,omnivoice-local,phonon"
+            label: "system-cloud-cloning-qwen3-omnivoice-phonon-x86_64-linux"
+            lib_ext: so
+            offline_engines: true
+            engine_artifact: engine-libs-linux-x86_64
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             features: "cloud,cloning"
@@ -424,7 +435,7 @@ jobs:
         with:
           name: ${{ matrix.engine_artifact || 'engine-libs-windows-x64' }}
           path: engine-libs
-      - name: "Link offline engines (NuGet x64)"
+      - name: "Link offline engines"
         # Reconstruct the layout build.rs expects: QWEN3_TTS_LIB points
         # at a dir with build/qwen3tts.{dll,lib} and ggml/build/src/;
         # OMNIVOICE_LIB at a dir with build/omnivoice.{dll,lib}.
@@ -728,13 +739,13 @@ jobs:
         run: |
           git clone --depth 1 --recurse-submodules https://github.com/ServeurpersoCom/omnivoice.cpp.git ~/ov
           cd ~/ov
-          # Win/mac (GH #62): GGML_SHARED=OFF + BUILD_SHARED_LIBS=OFF so
-          # omnivoice embeds its (forked) ggml statically -- both engine
-          # projects build a 'ggml' shared lib, and shipping one flat copy
-          # made omnivoice bind qwen's ggml exports at load
-          # (STATUS_ENTRYPOINT_NOT_FOUND). Linux keeps its historical
-          # shared-ggml bundle (out of #62 scope; static archives there
-          # lack -fPIC and cannot link into the .so).
+          # All desktop platforms (GH #62, #181): GGML_SHARED=OFF +
+          # BUILD_SHARED_LIBS=OFF so omnivoice embeds its (forked) ggml
+          # statically -- both engine projects build a 'ggml' shared lib
+          # and one flat copy made omnivoice bind qwen's ggml exports at
+          # load (STATUS_ENTRYPOINT_NOT_FOUND). Linux adds PIC and hidden
+          # archive symbols (--exclude-libs,ALL -Bsymbolic) so neither
+          # engine interposes on the other (#181).
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON \
               -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF -G Ninja
@@ -744,18 +755,19 @@ jobs:
               -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF
             cmake --build build -j$(sysctl -n hw.ncpu)
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON
+            # Linux: static ggml (PIC) with hidden archive symbols so
+            # the two engines cannot interpose (#181); the shared-ggml
+            # bundle used to break combined builds.
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON \
+              -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
             cmake --build build -j$(nproc)
           fi
           # GUARD: omnivoice must not depend on any external ggml shared
           # lib (it would bind qwen's ggml at load and die). Fail loudly
-          # if either cmake knob was ignored.
-          # (Windows/mac only: linux ships its pre-existing shared-ggml
-          # bundle and is out of GH #62's scope)
-          if [[ "${{ runner.os }}" != "Linux" ]]; then
-            if find ~/ov -name "ggml*.dll" -o -name "libggml*.dylib*" 2>/dev/null | grep -q .; then
-              echo "omnivoice ggml still shared -- cmake knobs ignored:"; find ~/ov -name "ggml*.dll" -o -name "libggml*.dylib*"; exit 1
-            fi
+          # if either cmake knob was ignored. All three desktop platforms.
+          if find ~/ov \( -name "ggml*.dll" -o -name "libggml*.dylib*" -o -name "libggml*.so*" \) 2>/dev/null | grep -q .; then
+            echo "omnivoice ggml still shared -- cmake knobs ignored:"; find ~/ov \( -name "ggml*.dll" -o -name "libggml*.dylib*" -o -name "libggml*.so*" \); exit 1
           fi
 
       - name: Build qwen3-tts.cpp

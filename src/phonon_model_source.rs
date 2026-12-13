@@ -94,6 +94,43 @@ const PHONON_40M: &[(&str, &str, &str)] = &[
     ("phonon-40m-sv", "sv", "Swedish"),
 ];
 
+/// The Hugging Face token for gated downloads: `HF_TOKEN` (the
+/// standard) or `HUGGING_FACE_HUB_TOKEN`. It never bypasses the gate:
+/// Hugging Face still refuses until the account has accepted the
+/// model's terms (GH #186).
+fn gated_token() -> Option<String> {
+    ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|t| !t.is_empty())
+}
+
+/// Probe a gated checkpoint with the token: a 401/403 means the terms
+/// were not accepted (or the token is bad), which is reported as such
+/// rather than as a generic download failure.
+fn probe_gated(repo: &str, token: &str) -> Result<(), InstallError> {
+    let url = format!("https://huggingface.co/gradium/{repo}/resolve/main/config.json");
+    match crate::local_models::install::hf_agent()
+        .head(&url)
+        .set("User-Agent", "rust-tts-wrapper")
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(401 | 403, _)) => Err(InstallError::UnsupportedUrl(
+            "gated: this token is not approved for the model (accept its terms on the \
+             Hugging Face page) or the token is invalid"
+                .into(),
+        )),
+        Err(ureq::Error::Status(404, _)) => Err(InstallError::UnsupportedUrl(
+            "gated: the checkpoint files were not found at the expected Hugging Face path".into(),
+        )),
+        Err(e) => Err(InstallError::UnsupportedUrl(format!(
+            "gated: the access probe failed ({e})"
+        ))),
+    }
+}
+
 /// The engine's models dir: `TTS_MODELS_DIR` override then
 /// `~/.rust-tts-wrapper/phonon`.
 fn models_dir() -> PathBuf {
@@ -163,9 +200,14 @@ fn entry_for(row: &Row) -> ModelEntry {
     } else if row.gated {
         // Actionable state: the user must accept the model's terms on
         // Hugging Face and provide HF_TOKEN. Never silently swap in the
-        // English checkpoint.
+        // English checkpoint. With a token present the remaining unknown
+        // (approval? pinned digests?) is resolved at install time.
         Availability::Blocked {
-            reason: "gated".into(),
+            reason: if gated_token().is_some() {
+                "gated".into()
+            } else {
+                "gated:no-token".into()
+            },
         }
     } else {
         crate::local_models::simple_availability(crate::local_models::ModelFacts {
@@ -326,17 +368,28 @@ fn install_locked(
     let Some(row) = row_for(id) else {
         return Err(InstallError::ModelNotFound);
     };
-    if row.gated {
-        return Err(InstallError::UnsupportedUrl(
-            "this checkpoint is gated on Hugging Face: accept its terms on the model page \
-             and provision it manually (adopt), or set HF_TOKEN once released"
-                .into(),
-        ));
-    }
+    // Gated rows (GH #186): a token is required, the account must be
+    // approved, and the files must carry pinned digests before anything
+    // downloads. Each failure is its own actionable state.
+    let token = if row.gated {
+        let Some(token) = gated_token() else {
+            return Err(InstallError::UnsupportedUrl(
+                "gated: accept the model's terms on Hugging Face, then set HF_TOKEN".into(),
+            ));
+        };
+        probe_gated(row.repo, &token)?;
+        Some(token)
+    } else {
+        None
+    };
     if row.files.is_empty() || row.files.iter().any(|f| f.sha256.is_empty()) {
-        return Err(InstallError::UnsupportedUrl(
-            "no verified file list for this checkpoint".into(),
-        ));
+        return Err(InstallError::UnsupportedUrl(if token.is_some() {
+            "gated: access looks approved, but no sha256 digest is pinned for \
+             these files yet (a maintainer with access must pin them)"
+                .into()
+        } else {
+            "no verified file list for this checkpoint".into()
+        }));
     }
 
     let total_bytes: u64 = row.files.iter().map(|f| f.bytes).sum();
@@ -355,15 +408,31 @@ fn install_locked(
         let banded =
             |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
         let part = dir.join(format!(".{id}-{}.part", spec.name));
-        fetch_verified(
-            &UreqFetcher,
-            &file_url(row.repo, spec.name),
-            spec.sha256,
-            &part,
-            spec.bytes,
-            &banded,
-            cancel,
-        )?;
+        let url = file_url(row.repo, spec.name);
+        let fetched = match &token {
+            Some(token) => {
+                let fetcher = crate::local_models::install::BearerFetcher { token };
+                fetch_verified(
+                    &fetcher,
+                    &url,
+                    spec.sha256,
+                    &part,
+                    spec.bytes,
+                    &banded,
+                    cancel,
+                )
+            }
+            None => fetch_verified(
+                &UreqFetcher,
+                &url,
+                spec.sha256,
+                &part,
+                spec.bytes,
+                &banded,
+                cancel,
+            ),
+        };
+        fetched?;
         std::fs::rename(&part, staging.join(spec.name))
             .map_err(|e| InstallError::Io("stage rename".into(), e))?;
         files.push(spec.name.to_string());
@@ -506,10 +575,81 @@ mod tests {
         assert!(resolved.is_some(), "installed after the retry");
     }
 
+    /// Env lock + a clean token environment for the gated tests. The
+    /// saved values restore in `Drop`, so a failing assertion cannot
+    /// leave the token environment mutated for later tests (and the
+    /// lock is held until after the restore).
+    struct GatedEnv {
+        saved: Vec<(String, Option<std::ffi::OsString>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for GatedEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    fn gated_env() -> GatedEnv {
+        let lock = crate::local_models::test_util::env_lock();
+        let saved = ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"]
+            .iter()
+            .map(|k| ((*k).to_string(), std::env::var_os(k)))
+            .collect();
+        for k in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"] {
+            std::env::remove_var(k);
+        }
+        GatedEnv { saved, _lock: lock }
+    }
+
+    /// No token: the actionable "accept the terms, then set HF_TOKEN".
     #[test]
-    fn gated_install_is_refused_with_an_actionable_message() {
+    fn gated_install_without_a_token_is_actionable() {
+        let _env = gated_env();
         let err = install_locked("phonon-40m-fr", &|_, _| {}, &|| false).unwrap_err();
         let msg = format!("{err:?}");
-        assert!(msg.contains("gated"), "{msg}");
+        assert!(msg.contains("gated") && msg.contains("HF_TOKEN"), "{msg}");
+    }
+
+    /// The availability reason carries the token state.
+    #[test]
+    fn gated_availability_distinguishes_the_token_state() {
+        let _env = gated_env();
+        let row = row_for("phonon-40m-fr").unwrap();
+        let without = entry_for(&row).availability;
+        std::env::set_var("HF_TOKEN", "hf_test_token");
+        let with = entry_for(&row).availability;
+        assert!(
+            matches!(&without, Availability::Blocked { reason } if reason == "gated:no-token"),
+            "{without:?}"
+        );
+        assert!(
+            matches!(&with, Availability::Blocked { reason } if reason == "gated"),
+            "{with:?}"
+        );
+    }
+
+    /// A token that is not approved (a bogus one stands in) is reported as
+    /// an approval problem, not a generic download failure. Real network:
+    /// `PHONON_GATED_TEST=1 cargo test --features phonon --lib gated_token`.
+    #[test]
+    fn gated_token_without_approval_is_reported() {
+        if std::env::var_os("PHONON_GATED_TEST").is_none() {
+            eprintln!("PHONON_GATED_TEST not set; skipping");
+            return;
+        }
+        let _env = gated_env();
+        std::env::set_var("HF_TOKEN", "hf_invalid_token_for_test");
+        let err = install_locked("phonon-40m-fr", &|_, _| {}, &|| false).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("not approved") || msg.contains("invalid"),
+            "{msg}"
+        );
     }
 }

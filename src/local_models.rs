@@ -506,6 +506,39 @@ pub(crate) mod install {
     /// Production fetcher: ureq with the wrapper User-Agent.
     pub(crate) struct UreqFetcher;
 
+    /// A ureq agent that keeps the `Authorization` header across
+    /// SAME-HOST redirects only. Hugging Face answers `/resolve/...`
+    /// with a 307 to `/api/resolve-cache/...` on huggingface.co, where
+    /// a gated file still needs the token; the CDN host needs none, so
+    /// the header must not follow a cross-host redirect (loop-review
+    /// finding: ureq's default drops it on EVERY redirect, so an
+    /// approved token could never authenticate).
+    pub(crate) fn hf_agent() -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
+            .build()
+    }
+
+    /// A fetcher for gated URLs: the same ureq path plus a bearer token
+    /// (Hugging Face gated checkpoints, GH #186). The token never grants
+    /// access by itself: Hugging Face still answers 401/403 until the
+    /// account has accepted the model's terms.
+    pub(crate) struct BearerFetcher<'a> {
+        /// The Hugging Face access token.
+        pub token: &'a str,
+    }
+
+    impl HttpFetch for BearerFetcher<'_> {
+        fn get_range(
+            &self,
+            url: &str,
+            from: u64,
+            sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<Option<u64>, String> {
+            get_range_with(url, from, Some(self.token), sink)
+        }
+    }
+
     impl HttpFetch for UreqFetcher {
         fn get_range(
             &self,
@@ -513,35 +546,55 @@ pub(crate) mod install {
             from: u64,
             sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
         ) -> Result<Option<u64>, String> {
-            let mut req = ureq::get(url).set("User-Agent", HTTP_USER_AGENT);
-            if from > 0 {
-                req = req.set("Range", &format!("bytes={from}-"));
-            }
-            let resp = req.call().map_err(|e| format!("{e}"))?;
-            // a Range request the server ignored (200 instead of 206)
-            // invalidates resume — restart from zero
-            let status = resp.status();
-            // 416 = the part file is stale/over-long: same remedy
-            if from > 0 && (status == 200 || status == 416) {
-                return Err("resume-not-supported".into());
-            }
-            if !(200..300).contains(&status) {
-                return Err(format!("HTTP {status}"));
-            }
-            let total = resp
-                .header("Content-Length")
-                .and_then(|v| v.parse::<u64>().ok());
-            let mut reader = resp.into_reader();
-            let mut buf = [0u8; 16 * 1024];
-            loop {
-                let n = reader.read(&mut buf).map_err(|e| format!("{e}"))?;
-                if n == 0 {
-                    break;
-                }
-                sink(&buf[..n])?;
-            }
-            Ok(total)
+            get_range_with(url, from, None, sink)
         }
+    }
+
+    fn get_range_with(
+        url: &str,
+        from: u64,
+        token: Option<&str>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<Option<u64>, String> {
+        // The bearer path must keep the token across Hugging Face's
+        // same-host redirect (see hf_agent); the plain path keeps the
+        // default agent.
+        let agent = if token.is_some() {
+            hf_agent()
+        } else {
+            ureq::agent()
+        };
+        let mut req = agent.get(url).set("User-Agent", HTTP_USER_AGENT);
+        if let Some(token) = token {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        if from > 0 {
+            req = req.set("Range", &format!("bytes={from}-"));
+        }
+        let resp = req.call().map_err(|e| format!("{e}"))?;
+        // a Range request the server ignored (200 instead of 206)
+        // invalidates resume — restart from zero
+        let status = resp.status();
+        // 416 = the part file is stale/over-long: same remedy
+        if from > 0 && (status == 200 || status == 416) {
+            return Err("resume-not-supported".into());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        let total = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok());
+        let mut reader = resp.into_reader();
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("{e}"))?;
+            if n == 0 {
+                break;
+            }
+            sink(&buf[..n])?;
+        }
+        Ok(total)
     }
 
     /// Magic bytes for the archive formats the installer extracts
@@ -1066,6 +1119,173 @@ mod tests {
         assert!(crate::sherpa_model_source::SHERPA_SOURCE
             .entry("no-such-model")
             .is_none());
+    }
+
+    // ── gated redirect auth (#186) ──
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+    /// Serve two requests on `listener`: the first answers a 307 to
+    /// `location`, the second 200 "hello". Returns the thread and the
+    /// Authorization header seen on each request.
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn spawn_redirect_server(
+        listener: std::net::TcpListener,
+        location: String,
+    ) -> (std::thread::JoinHandle<()>, Seen) {
+        use std::io::{Read as _, Write as _};
+        let seen: Seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_srv = std::sync::Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut sock, _) = listener.accept().expect("accept");
+                sock.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .ok();
+                // read until the header block ends (one read is not enough)
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).to_string();
+                let auth = req.lines().find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .starts_with("authorization:")
+                        .then(|| l[14..].trim().to_string())
+                });
+                seen_srv.lock().unwrap().push(auth);
+                if i == 0 {
+                    let _ = sock.write_all(
+                        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n")
+                            .as_bytes(),
+                    );
+                } else {
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+                }
+            }
+        });
+        (handle, seen)
+    }
+
+    /// GET `url` with the token-carrying agent; returns the body and the
+    /// two recorded Authorization headers.
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn redirect_probe(
+        location: impl FnOnce(u16) -> String,
+    ) -> (String, Option<String>, Option<String>) {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (handle, seen) = spawn_redirect_server(listener, location(port));
+        let mut body = String::new();
+        install::hf_agent()
+            .get(&format!("http://127.0.0.1:{port}/resolve"))
+            .set("Authorization", "Bearer secret")
+            .call()
+            .expect("request")
+            .into_reader()
+            .read_to_string(&mut body)
+            .expect("body");
+        handle.join().expect("server");
+        let seen = seen.lock().unwrap();
+        (body, seen[0].clone(), seen[1].clone())
+    }
+
+    /// The token follows a SAME-HOST redirect (Hugging Face's
+    /// /resolve -> /api/resolve-cache) so a gated download can
+    /// authenticate at the second hop.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn bearer_token_follows_a_same_host_redirect() {
+        let (body, first, second) = redirect_probe(|_| "/next".to_string());
+        assert_eq!(body, "hello");
+        assert_eq!(first.as_deref(), Some("Bearer secret"));
+        assert_eq!(
+            second.as_deref(),
+            Some("Bearer secret"),
+            "same host keeps it"
+        );
+    }
+
+    /// ...but never a CROSS-HOST one (the CDN needs no token, and it
+    /// must not receive one). `localhost` and `127.0.0.1` are the same
+    /// server but different hosts to ureq.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn bearer_token_is_stripped_across_hosts() {
+        // The redirect names `localhost` while the request went to
+        // `127.0.0.1`: the same server, a different host to ureq.
+        let (body, first, second) = redirect_probe(|port| format!("http://localhost:{port}/next"));
+        assert_eq!(body, "hello");
+        assert_eq!(first.as_deref(), Some("Bearer secret"));
+        assert_eq!(second, None, "cross-host redirect drops the token");
+    }
+
+    /// The FETCHER (not just the agent) keeps the token across the
+    /// same-host redirect: this is the actual gated download path.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn bearer_fetcher_follows_a_same_host_redirect() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let (handle, seen) = spawn_redirect_server(listener, "/next".to_string());
+        let fetcher = install::BearerFetcher { token: "secret" };
+        let mut body = Vec::new();
+        let total = install::HttpFetch::get_range(
+            &fetcher,
+            &format!("http://127.0.0.1:{port}/resolve"),
+            0,
+            &mut |chunk| {
+                body.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
+        .expect("fetch");
+        assert_eq!(total, Some(5));
+        assert_eq!(body, b"hello");
+        handle.join().expect("server");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].as_deref(), Some("Bearer secret"));
+        assert_eq!(seen[1].as_deref(), Some("Bearer secret"));
     }
 }
 
