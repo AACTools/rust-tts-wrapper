@@ -2,16 +2,17 @@
 //! checkpoints as catalogue rows, adopt-based installation into
 //! `models_dir/<id>/`, and the language-preset voices.
 //!
-//! # Why there is no download URL
-//! qwen3-tts.cpp consumes GGUFs it converts itself from the Hugging Face
-//! source checkpoints (`Qwen/Qwen3-TTS-12Hz-*` via
-//! `scripts/setup_pipeline_models.py` in the qwen3-tts.cpp checkout).
-//! No published GGUF is known to match its expected layout, so the rows
-//! are honestly `Blocked` with a manual-provisioning reason instead of
-//! pointing at an unverified archive. A user converts once, places the
-//! files in `models_dir/<id>/`, and calls `adopt`; the rest of the
-//! lifecycle (list / create-for-model / installed voices) then works
-//! like any other installed model.
+//! # The download source
+//! qwen3-tts.cpp loads GGUFs converted from the Hugging Face source
+//! checkpoints (`Qwen/Qwen3-TTS-12Hz-*`). The converted files are
+//! published at [willwade/qwen3-tts-gguf](https://huggingface.co/willwade/qwen3-tts-gguf)
+//! with per-file sha256 digests (the third-party Qwen3-TTS GGUFs were
+//! tested: the talker files load, but their tokenizer is incompatible
+//! with this runtime). Every row installs its weights under the
+//! runtime's FIXED filename slot (`qwen3-tts-0.6b-f16.gguf`) plus the
+//! shared tokenizer, so the installed layout is exactly what
+//! qwen3-tts.cpp expects. `adopt` still accepts a manually converted
+//! folder.
 //!
 //! The upstream Qwen3-TTS checkpoints are Apache-2.0; the runtime is MIT.
 
@@ -27,28 +28,60 @@ pub(crate) static QWEN3_SOURCE: Qwen3ModelSource = Qwen3ModelSource;
 
 pub(crate) struct Qwen3ModelSource;
 
-/// One checkpoint row.
+/// One checkpoint row: the weights file in the HF repo (installed under the
+/// runtime's fixed slot name) and its digest.
 struct Row {
     id: &'static str,
     name: &'static str,
+    /// The weights file in `willwade/qwen3-tts-gguf`.
+    weights: &'static str,
+    sha256: &'static str,
+    size_mb: f64,
 }
 
-/// The checkpoint families qwen3-tts.cpp ships (the weight sets users
-/// convert): base 0.6B, base 1.7B and the 1.7B voice-design model.
+/// The HF repo holding the converted checkpoints.
+const REPO: &str = "willwade/qwen3-tts-gguf";
+
+/// The shared 12 Hz tokenizer/vocoder file.
+const TOKENIZER: &str = "qwen3-tts-tokenizer-f16.gguf";
+const TOKENIZER_SHA256: &str = "d7bbed1209b7fed22f8374af92631dab67ff6fe7cb931f23c0a318b75fbf1723";
+const TOKENIZER_MB: f64 = 325.4;
+
+/// The runtime's FIXED weights filename slot (qwen3_tts.cpp always opens
+/// `qwen3-tts-0.6b-f16.gguf` or `qwen3-tts-0.6b-q8_0.gguf`, whichever
+/// checkpoint it really is).
+const WEIGHTS_SLOT: &str = "qwen3-tts-0.6b-f16.gguf";
+
+/// The checkpoint families: base 0.6B, base 1.7B and the 1.7B
+/// voice-design model.
 const ROWS: &[Row] = &[
     Row {
         id: "qwen3-tts-0.6b",
         name: "Qwen3-TTS 0.6B (base)",
+        weights: "qwen3-tts-0.6b-f16.gguf",
+        sha256: "0b89770118463af8f2467d824a8de57d96df6a09f927a9769a3f7b7fffa7087d",
+        size_mb: 3_600.0,
     },
     Row {
         id: "qwen3-tts-1.7b",
         name: "Qwen3-TTS 1.7B (base)",
+        weights: "qwen3-tts-1.7b-f16.gguf",
+        sha256: "830a4aae711464c76e51cd1526a4ec00d67dd6df2e6c7b94c0c9c28c9e1fb2a9",
+        size_mb: 3_684.6,
     },
     Row {
         id: "qwen3-tts-1.7b-voicedesign",
         name: "Qwen3-TTS 1.7B (voice design)",
+        weights: "qwen3-tts-1.7b-voicedesign-f16.gguf",
+        sha256: "39c2b7510121c4c264af4a2cd54b44f2a82b51e836090b7e5da559bd1cfe6eac",
+        size_mb: 3_661.7,
     },
 ];
+
+/// The HF URL of one repo file.
+fn file_url(name: &str) -> String {
+    format!("https://huggingface.co/{REPO}/resolve/main/{name}")
+}
 
 /// The engine's models dir: `TTS_MODELS_DIR` override then
 /// `~/.rust-tts-wrapper/qwen3-local`.
@@ -74,26 +107,8 @@ fn row_for(id: &str) -> Option<&'static Row> {
 /// installed) or the weights + tokenizer pair.
 fn installed(id: &str) -> bool {
     let dir = models_dir().join(id);
-    dir.join(MANIFEST_NAME).is_file() || (has_weights(&dir) && has_tokenizer(&dir))
-}
-
-fn has_weights(dir: &std::path::Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|rd| {
-        rd.filter_map(Result::ok).any(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            n.ends_with(".gguf") && !n.contains("tokenizer")
-        })
-    })
-}
-
-fn has_tokenizer(dir: &std::path::Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|rd| {
-        rd.filter_map(Result::ok).any(|e| {
-            let n = e.file_name();
-            n.to_string_lossy().contains("tokenizer")
-        })
-    })
+    dir.join(MANIFEST_NAME).is_file()
+        || (dir.join(WEIGHTS_SLOT).is_file() && dir.join(TOKENIZER).is_file())
 }
 
 fn entry_for(row: &Row) -> ModelEntry {
@@ -101,11 +116,12 @@ fn entry_for(row: &Row) -> ModelEntry {
     let availability = if is_installed {
         Availability::Ready
     } else {
-        // No verified download exists (see the module docs): an
-        // actionable manual-provisioning state, never a fake URL.
-        Availability::Blocked {
-            reason: "manual-provision".into(),
-        }
+        crate::local_models::simple_availability(crate::local_models::ModelFacts {
+            installed: false,
+            deprecated: false,
+            has_url: true,
+            has_sha256: true,
+        })
     };
     ModelEntry {
         engine: "qwen3-local",
@@ -119,7 +135,7 @@ fn entry_for(row: &Row) -> ModelEntry {
             .collect(),
         num_speakers: 1,
         sample_rate: 24_000,
-        filesize_mb: 0.0,
+        filesize_mb: row.size_mb + TOKENIZER_MB,
         license: "Apache-2.0".to_string(),
         installed: is_installed,
         update_available: false,
@@ -144,22 +160,10 @@ impl ModelSource for Qwen3ModelSource {
     fn install(
         &self,
         id: &str,
-        _progress: ProgressFn<'_>,
-        _cancel: CancelFn<'_>,
+        progress: ProgressFn<'_>,
+        cancel: CancelFn<'_>,
     ) -> Result<(), InstallError> {
-        with_install_lock(|| {
-            if row_for(id).is_none() {
-                return Err(InstallError::ModelNotFound);
-            }
-            // Honest refusal: no verified download source exists.
-            Err(InstallError::UnsupportedUrl(
-                "no verified download for Qwen3-TTS GGUFs: convert them with \
-                 scripts/setup_pipeline_models.py, place them under the model dir, \
-                 then adopt"
-                    .into(),
-            ))
-        })
-        .and_then(std::convert::identity)
+        with_install_lock(|| install_locked(id, progress, cancel)).and_then(std::convert::identity)
     }
 
     fn uninstall(&self, id: &str) -> Result<(), InstallError> {
@@ -178,9 +182,10 @@ impl ModelSource for Qwen3ModelSource {
             return Err(InstallError::ModelNotFound);
         }
         let dir = models_dir().join(id);
-        if !has_weights(&dir) || !has_tokenizer(&dir) {
+        if !dir.join(WEIGHTS_SLOT).is_file() || !dir.join(TOKENIZER).is_file() {
             return Err(InstallError::UnsupportedUrl(format!(
-                "the weights and tokenizer GGUFs must be present under {}",
+                "{WEIGHTS_SLOT} and {TOKENIZER} must be present under {} \
+                 (the runtime's fixed filenames)",
                 dir.display()
             )));
         }
@@ -232,6 +237,73 @@ pub(crate) fn resolve_installed_files(id: &str) -> Option<String> {
     installed(id).then(|| models_dir().join(id).to_string_lossy().into_owned())
 }
 
+/// The locked install: the row's weights into the runtime's fixed slot and
+/// the shared tokenizer, each sha256-gated, then the manifest and an
+/// atomic swap.
+#[allow(clippy::cast_precision_loss)]
+fn install_locked(
+    id: &str,
+    progress: ProgressFn<'_>,
+    cancel: CancelFn<'_>,
+) -> Result<(), InstallError> {
+    use crate::local_models::install::{
+        atomic_swap, fetch_verified, preflight_disk, InstallManifest, UreqFetcher,
+    };
+    let Some(row) = row_for(id) else {
+        return Err(InstallError::ModelNotFound);
+    };
+    let total_mb = row.size_mb + TOKENIZER_MB;
+    let dir = models_dir();
+    preflight_disk(&dir, (total_mb * 1_000_000.0).round() as u64 * 2)?;
+
+    let staging = dir.join(format!(".staging-{id}"));
+    std::fs::remove_dir_all(&staging).ok();
+    std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
+
+    // (repo file, installed name, sha256, size MB)
+    let specs = [
+        (row.weights, WEIGHTS_SLOT, row.sha256, row.size_mb),
+        (TOKENIZER, TOKENIZER, TOKENIZER_SHA256, TOKENIZER_MB),
+    ];
+    let total: f64 = specs.iter().map(|s| s.3).sum::<f64>().max(1.0);
+    let mut done = 0.0f64;
+    let mut files: Vec<String> = Vec::new();
+    for (remote, local, sha, mb) in specs {
+        let band_start = 0.02 + 0.93 * done / total;
+        let band_end = 0.02 + 0.93 * (done + mb) / total;
+        let banded =
+            |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
+        let part = dir.join(format!(".{id}-{local}.part"));
+        fetch_verified(
+            &UreqFetcher,
+            &file_url(remote),
+            sha,
+            &part,
+            (mb * 1_000_000.0).round() as u64,
+            &banded,
+            cancel,
+        )?;
+        std::fs::rename(&part, staging.join(local))
+            .map_err(|e| InstallError::Io("stage rename".into(), e))?;
+        files.push(local.to_string());
+        done += mb;
+    }
+
+    InstallManifest {
+        id: id.to_string(),
+        engine: "qwen3-local".to_string(),
+        sha256: row.sha256.to_string(),
+        files,
+        installed_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    }
+    .write_to(&staging)?;
+    atomic_swap(&staging, &dir.join(id))?;
+    progress(1.0, "done");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,25 +325,52 @@ mod tests {
     }
 
     #[test]
-    fn unprovisioned_rows_are_blocked_never_fake_installable() {
+    fn rows_are_installable_with_pinned_hashes() {
         for e in Qwen3ModelSource.list() {
             if !e.installed {
                 assert!(
-                    matches!(&e.availability, Availability::Blocked { reason } if reason == "manual-provision"),
+                    matches!(e.availability, Availability::NeedsDownload),
                     "{}: {:?}",
                     e.id,
                     e.availability
                 );
             }
+            assert!(e.filesize_mb > 0.0);
         }
+        // every row's weights digest is a real sha256
+        for r in ROWS {
+            assert_eq!(r.sha256.len(), 64, "{}", r.id);
+        }
+        assert_eq!(TOKENIZER_SHA256.len(), 64);
     }
 
+    /// Live install from Hugging Face: URL, sha256, manifest and the
+    /// modelId resolution, end to end. Opt-in (network, ~3.9 GB):
+    /// `QWEN3_INSTALL_TEST=1 QWEN3_TTS_LIB=... cargo test --features
+    /// qwen3-local --lib install_from_hf -- --nocapture`
     #[test]
-    fn install_without_a_verified_source_is_refused() {
-        let err = Qwen3ModelSource
-            .install("qwen3-tts-0.6b", &|_, _| {}, &|| false)
-            .unwrap_err();
-        assert!(format!("{err:?}").contains("no verified download"));
+    fn install_from_hf_verifies_and_resolves() {
+        if std::env::var_os("QWEN3_INSTALL_TEST").is_none() {
+            eprintln!("QWEN3_INSTALL_TEST not set; skipping");
+            return;
+        }
+        // ~4 GB of models + part files: the home filesystem, not /tmp.
+        let base = std::env::var_os("HOME")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+            .join(".cache")
+            .join("rust-tts-wrapper")
+            .join("qwen3-install-test");
+        std::fs::create_dir_all(&base).expect("scratch dir");
+        std::env::set_var("TTS_MODELS_DIR", &base);
+        let result = install_locked("qwen3-tts-0.6b", &|_, _| {}, &|| false);
+        let resolved = resolve_installed_files("qwen3-tts-0.6b");
+        std::env::remove_var("TTS_MODELS_DIR");
+        std::fs::remove_dir_all(&base).ok();
+        result.expect("verified install from Hugging Face");
+        assert!(
+            resolved.is_some(),
+            "the installed checkpoint resolves by id"
+        );
     }
 
     #[test]
