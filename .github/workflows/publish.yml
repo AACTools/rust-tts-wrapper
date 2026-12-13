@@ -748,18 +748,18 @@ jobs:
           # engine interposes on the other (#181).
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON \
-              -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF -G Ninja
+              -DGGML_SHARED=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -G Ninja
             cmake --build build -j
           elif [[ "${{ runner.os }}" == "macOS" ]]; then
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON \
-              -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF
+              -DGGML_SHARED=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF
             cmake --build build -j$(sysctl -n hw.ncpu)
           else
             # Linux: static ggml (PIC) with hidden archive symbols so
             # the two engines cannot interpose (#181); the shared-ggml
             # bundle used to break combined builds.
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNIVOICE_SHARED=ON \
-              -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -DGGML_SHARED=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
               -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
             cmake --build build -j$(nproc)
           fi
@@ -776,15 +776,20 @@ jobs:
           git clone --depth 1 --recurse-submodules https://github.com/predict-woo/qwen3-tts.cpp.git ~/qwen
           cd ~/qwen
           # pre-build ggml (the project links pre-built ggml, not add_subdirectory)
+          # -DGGML_NATIVE=OFF: the runner's CPU (AVX-512) must not leak into
+          # the distributed library (it then SIGILLs on AVX2-only machines).
           cd ggml
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -G Ninja
             cmake --build build -j
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
             cmake --build build -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
           fi
           cd ..
+          # qwen3-tts.cpp appends -march=native to the release flags; strip it
+          # so the distributed lib targets the baseline.
+          sed -i.bak 's/ -march=native//' CMakeLists.txt
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             # qwen3tts_shared exports no symbols on Windows (linux relies
             # on default visibility) -- without this the DLL gets no
