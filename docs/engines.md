@@ -328,7 +328,7 @@ synthesizing in one process):
 
 ```sh
 cmake -B build-static -DCMAKE_BUILD_TYPE=Release \
-    -DOMNIVOICE_SHARED=ON -DBUILD_SHARED_LIBS=OFF \
+    -DOMNIVOICE_SHARED=ON -DGGML_SHARED=OFF -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--exclude-libs,ALL -Wl,-Bsymbolic"
 cmake --build build-static
@@ -338,6 +338,21 @@ cmake --build build-static
 archives; `-Bsymbolic` binds the library's internal references
 locally. `tests/dual_offline_engines.rs` is the env-gated
 reproduction.
+
+**Prebuilt Linux distribution (#187).** The release publishes a
+feature-labelled Linux x86-64 wrapper that enables both offline
+engines (plus Phonon): `librust_tts_wrapper-system-cloud-cloning-qwen3-omnivoice-phonon-x86_64-linux.so`,
+alongside the small `system-cloud` artifact. To use it from Python or
+Node:
+
+- the wrapper `.so` (from the release) is the library you load
+  (`RUST_TTS_WRAPPER_LIB` for Python, `TTS_WRAPPER_LIB` for Node);
+- the matching engine libraries from `engine-libs-linux-x86_64.tar.gz`
+  (`libqwen3tts.so*`, Qwen3's `libggml*` stack, and `libomnivoice.so*`
+  which now embeds its own GGML) must be beside it or on
+  `LD_LIBRARY_PATH`;
+- models: install them with the model API (`tts_model_install`) or
+  point `modelsDir` / `modelPath` at your own files.
 
 ### floravox
 
