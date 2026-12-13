@@ -17,8 +17,9 @@
 
 use rust_tts_wrapper::tts_ctx;
 use rust_tts_wrapper::{
-    tts_create, tts_destroy, tts_get_last_error, tts_set_on_audio, tts_set_on_boundary,
-    tts_set_on_mark, tts_speak_ssml, tts_speak_sync, tts_synth_to_bytes,
+    tts_create, tts_destroy, tts_free_string, tts_get_last_error, tts_get_voices,
+    tts_get_voices_json, tts_set_on_audio, tts_set_on_boundary, tts_set_on_mark, tts_speak_ssml,
+    tts_speak_sync, tts_synth_to_bytes,
 };
 use std::ffi::{c_void, CString};
 use std::os::raw::{c_char, c_int};
@@ -204,4 +205,52 @@ fn conformance_boundary_callback_full_signature_compiles() {
     tts_set_on_boundary(ctx, None, std::ptr::null_mut());
     tts_destroy(ctx);
     assert_eq!(BOUNDARY_REGISTRATIONS.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Voice language arrays (#179)
+// ---------------------------------------------------------------------------
+
+/// `tts_get_voices_json` carries the full language array per voice (the
+/// `tts_voice` struct exposes only the first) and agrees with
+/// `tts_get_voices` on identity and order.
+#[test]
+fn conformance_voices_json_carries_language_arrays() {
+    let ctx = make_ctx();
+
+    // The scalar ABI's voice list (for identity/order comparison).
+    let mut voices: *mut rust_tts_wrapper::types::tts_voice = std::ptr::null_mut();
+    let mut count: i32 = 0;
+    assert_eq!(tts_get_voices(ctx, &mut voices, &mut count), 0);
+
+    rust_tts_wrapper::tts_free_voices(voices, count);
+    let json_ptr = tts_get_voices_json(ctx);
+    assert!(!json_ptr.is_null(), "voices JSON");
+    let json = unsafe { std::ffi::CStr::from_ptr(json_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    tts_free_string(json_ptr);
+
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    let arr = parsed.as_array().expect("an array");
+    assert_eq!(arr.len(), count as usize, "same voices as tts_get_voices");
+    for (i, v) in arr.iter().enumerate() {
+        assert!(v["id"].is_string(), "voice {i} id");
+        assert!(v["name"].is_string(), "voice {i} name");
+        assert!(v["gender"].is_string(), "voice {i} gender");
+        assert!(v["engine"].is_string(), "voice {i} engine");
+        let default = v["defaultLanguage"].as_str().expect("defaultLanguage");
+        let langs = v["languages"].as_array().expect("languages array");
+        assert!(!langs.is_empty(), "voice {i} has at least one language");
+        assert_eq!(
+            langs[0]["bcp47"].as_str().unwrap_or_default(),
+            default,
+            "the default locale is the first entry"
+        );
+        for lc in langs {
+            assert!(lc["bcp47"].is_string());
+            assert!(lc["iso639_3"].is_string());
+            assert!(lc["display"].is_string());
+        }
+    }
 }

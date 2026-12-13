@@ -232,6 +232,22 @@ void tts_stop(struct tts_ctx *ctx);
 int32_t tts_get_voices(struct tts_ctx *ctx, struct tts_voice **out_voices, int32_t *out_count);
 
 /**
+ * The voice catalog as JSON, carrying each voice's FULL language array
+ * (the `tts_voice` struct exposes only the first) and its default locale.
+ *
+ * Shape: an array of objects
+ * `{"id","name","gender","engine","defaultLanguage",
+ *   "languages":[{"bcp47","iso639_3","display"}, ...]}`.
+ * `defaultLanguage` is the voice's primary (first) BCP-47 tag. The
+ * array order and identity match `tts_get_voices` for the same ctx.
+ *
+ * Caller must free the returned string with [`tts_free_string`].
+ * Returns null when `ctx` is null or the engine fails (see
+ * `tts_get_last_error`).
+ */
+char *tts_get_voices_json(struct tts_ctx *ctx);
+
+/**
  * Free a voice array previously returned by [`tts_get_voices`].
  *
  * # Safety

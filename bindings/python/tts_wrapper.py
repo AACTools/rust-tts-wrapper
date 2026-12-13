@@ -155,6 +155,10 @@ def _load_lib():
     ]
     _lib.tts_free_voices.restype = None
     _lib.tts_free_voices.argtypes = [ctypes.POINTER(_TtsVoiceC), ctypes.c_int32]
+    # #179: the full language array per voice (ABI-additive).
+    if hasattr(_lib, "tts_get_voices_json"):
+        _lib.tts_get_voices_json.restype = ctypes.c_void_p  # owned char*
+        _lib.tts_get_voices_json.argtypes = [ctypes.c_void_p]
     _lib.tts_get_engine_count.restype = ctypes.c_int32
     _lib.tts_get_engines.restype = ctypes.c_int32
     _lib.tts_get_engines.argtypes = [
@@ -314,6 +318,10 @@ class Voice:
     language: str
     gender: str = ""
     engine: str = ""
+    # #179: the FULL language array (the scalar `language` carries only
+    # the first entry) and the default locale, from tts_get_voices_json.
+    default_language: str = ""
+    languages: List[Dict[str, str]] = field(default_factory=list)
 
     def __repr__(self) -> str:
         return f"Voice(id={self.id!r}, name={self.name!r}, engine={self.engine!r})"
@@ -778,6 +786,20 @@ class TTSClient:
             )
         if arr and count.value > 0:
             self._lib.tts_free_voices(arr, count.value)
+        # #179: attach the full language array + default locale when the
+        # native library exposes it (same order/identity as the list above).
+        json_fn = getattr(self._lib, "tts_get_voices_json", None)
+        if json_fn is not None:
+            ptr = json_fn(self._ctx)
+            if ptr:
+                try:
+                    raw = ctypes.cast(ptr, ctypes.c_char_p).value or b"[]"
+                    detailed = json.loads(raw)
+                finally:
+                    self._lib.tts_free_string(ptr)
+                for voice, extra in zip(voices, detailed):
+                    voice.default_language = extra.get("defaultLanguage", "")
+                    voice.languages = extra.get("languages", [])
         return voices
 
     @classmethod

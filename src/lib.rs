@@ -1014,6 +1014,60 @@ fn tts_get_voices_inner(
     }
 }
 
+/// The voice catalog as JSON, carrying each voice's FULL language array
+/// (the `tts_voice` struct exposes only the first) and its default locale.
+///
+/// Shape: an array of objects
+/// `{"id","name","gender","engine","defaultLanguage",
+///   "languages":[{"bcp47","iso639_3","display"}, ...]}`.
+/// `defaultLanguage` is the voice's primary (first) BCP-47 tag. The
+/// array order and identity match `tts_get_voices` for the same ctx.
+///
+/// Caller must free the returned string with [`tts_free_string`].
+/// Returns null when `ctx` is null or the engine fails (see
+/// `tts_get_last_error`).
+#[no_mangle]
+pub extern "C" fn tts_get_voices_json(ctx: *mut tts_ctx) -> *mut c_char {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return ptr::null_mut();
+        }
+        let ctx_ref = unsafe { &*ctx };
+        match ctx_ref.engine.get_voices() {
+            Ok(voices) => {
+                let arr: Vec<serde_json::Value> = voices
+                    .iter()
+                    .map(|v| {
+                        serde_json::json!({
+                            "id": v.id,
+                            "name": v.name,
+                            "gender": v.gender.to_string(),
+                            "engine": v.provider,
+                            "defaultLanguage": v.primary_language(),
+                            "languages": v
+                                .language_codes
+                                .iter()
+                                .map(|lc| serde_json::json!({
+                                    "bcp47": lc.bcp47,
+                                    "iso639_3": lc.iso639_3,
+                                    "display": lc.display,
+                                }))
+                                .collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                let json = serde_json::Value::Array(arr).to_string();
+                CString::new(json).map_or(ptr::null_mut(), CString::into_raw)
+            }
+            Err(e) => {
+                set_error(&e.to_string());
+                ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Free a voice array previously returned by [`tts_get_voices`].
 ///
 /// # Safety

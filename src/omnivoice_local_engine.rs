@@ -785,6 +785,54 @@ mod gh64_language_fallback {
         );
     }
 
+    /// #179: the C ABI's voice JSON carries the runtime's FULL language
+    /// array for the single OmniVoice voice (the scalar `tts_voice`
+    /// struct exposes only the first entry), matching the core engine's
+    /// own table in order.
+    #[test]
+    fn voices_json_exposes_the_full_runtime_language_array() {
+        let (Ok(model), Ok(codec)) = (
+            std::env::var("OMNIVOICE_TEST_MODEL"),
+            std::env::var("OMNIVOICE_TEST_CODEC"),
+        ) else {
+            eprintln!("skipping: OMNIVOICE_TEST_MODEL/CODEC not set");
+            return;
+        };
+        // The core table (what get_voices uses) …
+        let core = crate::omnivoice_local_support::omnivoice_language_codes();
+        assert!(core.len() > 1, "the runtime table has many languages");
+
+        // … and the same data through the C ABI.
+        let id = std::ffi::CString::new("omnivoice-local").unwrap();
+        let creds = std::ffi::CString::new(format!(
+            r#"{{"modelPath":"{model}","codecPath":"{codec}"}}"#
+        ))
+        .unwrap();
+        let ctx = crate::tts_create(id.as_ptr(), creds.as_ptr());
+        assert!(!ctx.is_null(), "ctx");
+        let json_ptr = crate::tts_get_voices_json(ctx);
+        assert!(!json_ptr.is_null(), "voices json");
+        let json = unsafe { std::ffi::CStr::from_ptr(json_ptr) }
+            .to_string_lossy()
+            .into_owned();
+        crate::tts_free_string(json_ptr);
+        crate::tts_destroy(ctx);
+
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        let voices = parsed.as_array().expect("array");
+        assert_eq!(voices.len(), 1, "one OmniVoice voice id");
+        let langs = voices[0]["languages"].as_array().expect("languages");
+        assert_eq!(langs.len(), core.len(), "the full runtime table");
+        for (lc, want) in langs.iter().zip(&core) {
+            assert_eq!(lc["bcp47"].as_str().unwrap_or_default(), want.bcp47);
+        }
+        assert_eq!(
+            voices[0]["defaultLanguage"].as_str().unwrap_or_default(),
+            core[0].bcp47,
+            "the default locale is the first entry"
+        );
+    }
+
     /// Accepted languages synthesize without the fallback path.
     #[test]
     fn accepted_language_synthesizes_directly() {

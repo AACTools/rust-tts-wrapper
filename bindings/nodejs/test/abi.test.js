@@ -263,6 +263,23 @@ test("#102 sherpa catalogue contract when compiled in", () => {
   }
 });
 
+// --- voice language arrays (#179) --------------------------------------
+test("voices carry the full language array and default locale", () => {
+  const c = makeClient();
+  const voices = c.getVoices();
+  assert.ok(voices.length > 0, "voices");
+  for (const v of voices) {
+    assert.ok(typeof v.language === "string", "scalar language kept");
+    assert.ok(Array.isArray(v.languages) && v.languages.length > 0, `${v.id}: languages array`);
+    assert.equal(v.languages[0].bcp47, v.defaultLanguage, `${v.id}: default is first`);
+    for (const lc of v.languages) {
+      assert.ok(typeof lc.bcp47 === "string" && lc.bcp47.length > 0);
+      assert.ok(typeof lc.iso639_3 === "string");
+      assert.ok(typeof lc.display === "string");
+    }
+  }
+});
+
 // --- voice cloning (tts_clone_* ABI; library built with `cloning`) -----
 // No test here touches the network: bogus engines and missing recordings
 // must fail before any provider call.
