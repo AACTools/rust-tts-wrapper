@@ -3,8 +3,8 @@ import Foundation
 import PackageDescription
 
 // scripts/apple/pin-release.sh updates these values for the release tag.
-let releaseTag = "v1.18.2"
-let releaseChecksum = "d55c66a3d126cd32acb24df34475e2f8939b1837e49d1499976165399820f09a"
+let releaseTag = "v1.19.0"
+let releaseChecksum = "07528022b1d1958eece3f609ef7b11d1242a628626ffc5c63bad722bf182ea4b"
 
 let native: Target
 if releaseTag.isEmpty || ProcessInfo.processInfo.environment["RUST_TTS_USE_LOCAL_XCFRAMEWORK"] == "1" {

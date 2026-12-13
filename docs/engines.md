@@ -463,8 +463,13 @@ front-end drops them).
 ### Native eSpeak NG (GPL build)
 
 Enable `--features espeak-ng` on Linux, macOS, or Windows to link
-`espeak-ng-rs` directly. This feature is off by default. Distribute the
-combined build under GPL-3.0-or-later terms. See the
+`espeak-ng-rs` directly. This feature is off by default, and **the
+prebuilt release artifacts do not include it** (the shared libraries,
+the NuGet package and the XCFramework are built without it). To use it,
+build from source or rebuild the package you consume with the feature
+enabled (e.g. `cargo build --features sapi,cloud,sherpaonnx,cloning,espeak-ng`
+before `dotnet pack`); the resulting distribution is a GPL combined
+work. Distribute the combined build under GPL-3.0-or-later terms. See the
 [optional engine license notes](third-party-licenses.md) before distributing
 a wrapper library or downstream application built with this feature.
 
