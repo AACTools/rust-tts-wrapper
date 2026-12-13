@@ -3,7 +3,7 @@ import Foundation
 import PackageDescription
 
 // scripts/apple/pin-release.sh updates these values for the release tag.
-let releaseTag = "v1.21.0"
+let releaseTag = "v1.21.1"
 let releaseChecksum = "122e6a09c66ce767ddc50ee04c1b43baed70b3f111f0d8598fb3c7ab299b7253"
 
 let native: Target
