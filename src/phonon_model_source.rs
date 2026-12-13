@@ -28,6 +28,7 @@ pub(crate) static PHONON_SOURCE: PhononModelSource = PhononModelSource;
 pub(crate) struct PhononModelSource;
 
 /// One downloadable file of a checkpoint.
+#[derive(Clone)]
 struct FileSpec {
     name: &'static str,
     sha256: &'static str,
@@ -76,22 +77,375 @@ const PHONON_31M_EN_FILES: &[FileSpec] = &[
 
 /// The 15 language checkpoints of Phonon 40m (CC-BY-NC 4.0, gated).
 /// The locale is the checkpoint's language; the ids are stable.
-const PHONON_40M: &[(&str, &str, &str)] = &[
-    ("phonon-40m-en", "en", "English"),
-    ("phonon-40m-fr", "fr", "French"),
-    ("phonon-40m-de", "de", "German"),
-    ("phonon-40m-es", "es", "Spanish"),
-    ("phonon-40m-pt", "pt", "Portuguese"),
-    ("phonon-40m-ar", "ar", "Arabic"),
-    ("phonon-40m-nl", "nl", "Dutch"),
-    ("phonon-40m-fi", "fi", "Finnish"),
-    ("phonon-40m-hi", "hi", "Hindi"),
-    ("phonon-40m-it", "it", "Italian"),
-    ("phonon-40m-ja", "ja", "Japanese"),
-    ("phonon-40m-ko", "ko", "Korean"),
-    ("phonon-40m-no", "no", "Norwegian"),
-    ("phonon-40m-pl", "pl", "Polish"),
-    ("phonon-40m-sv", "sv", "Swedish"),
+///
+/// Gated: each row needs the Hugging Face terms accepted and a token. The
+/// digests are pinned from the upstream files (verified with approved
+/// access, 2026-12-13); `en` and `pl` are not in the account's approved
+/// list yet, so they carry no digests and report that state.
+/// One gated checkpoint: id, locale, display name, and
+/// `[file, sha256, bytes; 4]` for the four files.
+type Phonon40mRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [(&'static str, &'static str, u64); 4],
+);
+
+const PHONON_40M: &[Phonon40mRow] = &[
+    // The 13 authorized checkpoints (en and pl are not yet approved):
+    (
+        "phonon-40m-ar",
+        "ar",
+        "Arabic",
+        [
+            (
+                "config.json",
+                "45fde111d1b399b00ff73436b11b00cf0f7a9ee72d3ed5964ee5968eb16ec22c",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "971bee545fecee3bdd96d542117c1bccab7bb2951684763d40b5beb450732845",
+                285_221,
+            ),
+            (
+                "model.q8.gguf",
+                "116cf5247d91a9183950552a6f82ecfcbbec6ee1d2b10c4afce3bc9cfaa91385",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "5e7ab363c3cc115106192eaa89e54e4f4be3a9d2e3f74036d8e7edf8cf50e452",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-de",
+        "de",
+        "German",
+        [
+            (
+                "config.json",
+                "5457abb7d5987381d1ddf839dfacdac7f3b66f03703e425b69fc0e5cf18730f9",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "cfb2f0f21ec5a7e43549a73545af2c9a383fa931a24bad9f476aa10f4af9475f",
+                278_111,
+            ),
+            (
+                "model.q8.gguf",
+                "9539ea17382814d94894b419a13a4329b0a3af38f217e98c406161f9ae542bb0",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "28af62a4ed8af73b560dd5f78f48045969a74306f2d85aedcb4c820025f74870",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-es",
+        "es",
+        "Spanish",
+        [
+            (
+                "config.json",
+                "353a6153d9bfacdfe9bd2426e4ae1d1c055c86a17cdb172ca3eacd1dfb454a22",
+                4_634,
+            ),
+            (
+                "tokenizer.json",
+                "e6a00cd1a15986fa1e79ba338fa8174a2dd8c6c4630a66bf9c36237b2ebc4a15",
+                278_837,
+            ),
+            (
+                "model.q8.gguf",
+                "b90d5897e5e663c56a8975a8b2d6f7db557b9bad59ad82a82361ac56614c2a5c",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "be8c5f329070f40c39007bea13cee9503fe71599704cfe55c67d6eb51f5e6eb2",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-fi",
+        "fi",
+        "Finnish",
+        [
+            (
+                "config.json",
+                "d9d3aa9b565f624a2afcae8d5f93a282675c88cca6f1af7abfdb82b0d5f7f4d1",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "b9febedf1f18a9235022c91c088feceff98aaae37b886f86055ddbe0cfbaeed3",
+                278_854,
+            ),
+            (
+                "model.q8.gguf",
+                "e1741457d1f6173e252e1791c7bab97031d72801e4805cf499faea1c1a7f898a",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "614ce7d89f700ac80e0f218f99d02ddaf4adc88781e5783f5ee038b61d169e6c",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-fr",
+        "fr",
+        "French",
+        [
+            (
+                "config.json",
+                "5915619c48c42faac1c5cb3d1526d1d90a18d21422addfd10db1c811a1466bb5",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "a5e8c6060bf927ed367314f21355148fdf4acff6fadb94e49c86bc7182449433",
+                277_749,
+            ),
+            (
+                "model.q8.gguf",
+                "5582f05aae9bd8fffcdf19782e5ca4c14a9c15c2233d9be6bd98e656762f5c97",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "a8c97074fdb4044fc8da2873bdccd8b2a64beeedab859d241d5fc11c0c400aad",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-hi",
+        "hi",
+        "Hindi",
+        [
+            (
+                "config.json",
+                "af04904d98dc68b36d1239f941f4fddad25b6cacd36c67d8eb5cfcc0304940f0",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "170b9dc2fcf92087bf56ee11d7a0e44bb33e7df6cce9ba3b0c37befe086dff40",
+                295_103,
+            ),
+            (
+                "model.q8.gguf",
+                "8c4f4ebd57b30003033bfb8734de8fbdb293594440148d8e5136a20e8ffb2baa",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "af8452079ab3e69f60509e8d7467129c7a883abff54fdea822f1811880e07b80",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-it",
+        "it",
+        "Italian",
+        [
+            (
+                "config.json",
+                "5cb3833b32139c902815ae3673afdba2f5c5a5d4b2ce79a9240275664bab3c39",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "91d9ff6dbd9fcf95edac08103b705daed91c63f7b274e9d92efbf8bbf96fd707",
+                278_330,
+            ),
+            (
+                "model.q8.gguf",
+                "1d20a3c3d5443f2aa8f0cd60a1f02d9ed8f52f37ee09d0d0e969139718937dcb",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "008eb371f8ffba5d539f86bc8d802f0edc285f8b61be6d8d7cb0a585346bb107",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-ja",
+        "ja",
+        "Japanese",
+        [
+            (
+                "config.json",
+                "2db046c0a9a3b26d2ae5af9617e320de81c36830b7425a87c41740cf469e1f5b",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "18334bd0b8ab349a903ceb3159e647eb65b4aa25fa5e6d6fb26764d8ffab8d77",
+                274_199,
+            ),
+            (
+                "model.q8.gguf",
+                "c791ed85beb759c55c408d9669c0539a2db44ba8238edbbe1c2d5ecc5dee9a6a",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "d78325a8091467452e3fa10c0e645e4aa555ebbb524c5a0932fb466a9358e977",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-ko",
+        "ko",
+        "Korean",
+        [
+            (
+                "config.json",
+                "1828163e7db99f6f3ad287aa3c56296e6abcfe521a1031cd4bf974505c19163e",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "d3fe07052b5b7c798011e086a3e39a964689782adef4198aad783e30ef383ac8",
+                276_637,
+            ),
+            (
+                "model.q8.gguf",
+                "d873673cb6e17503d4f64e4ce42454075b8ff661954233c397894f0e976d6151",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "4a76e3455ff366269fa6f9ea7ba0863f1da29bee12cfc2db7b639d3ebeef6736",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-nl",
+        "nl",
+        "Dutch",
+        [
+            (
+                "config.json",
+                "0383c82aa3a78fdef52139dae55ea63150da3f09fc52f0fa52cb3b66de740026",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "8a2c0be76c0f651bdb25f82ecd2c1c6f3fdc5d529fcd724dab1c87967f628ea6",
+                277_918,
+            ),
+            (
+                "model.q8.gguf",
+                "3174501e34eaf3445b1faa953c65b93deb5b9d00c9939ac01c59c87efca21d3a",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "5ee0a158f794a2046a64d40e32ba8cbc43f28f18a8407583f4905d2564599c30",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-no",
+        "no",
+        "Norwegian",
+        [
+            (
+                "config.json",
+                "73b6f4a51d46255f1a1fe19e6ddc06c958a7e72259b0866d34c95ca74a85ff78",
+                4_240,
+            ),
+            (
+                "tokenizer.json",
+                "ec3fbaba82f9267043547e8a4cb7cd93492897f01e571f7e2f5ffe1fef577ca7",
+                278_225,
+            ),
+            (
+                "model.q8.gguf",
+                "ad52a1c6327d5d4e35e26f0c583360877a973b9521ccdea5eb10871fb23e2282",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "6251b70a74add25e6259b39d6976696df5665f29428f01c2363f120e01be6fcd",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-pt",
+        "pt",
+        "Portuguese",
+        [
+            (
+                "config.json",
+                "010ea22cfd3857492587e8e73d4f94d01b410b6d3ce4b3245751086d527bb287",
+                4_634,
+            ),
+            (
+                "tokenizer.json",
+                "3621ef39ec37357fbcf6b90cc138332917a05680c51a464a59e17570618cb306",
+                279_034,
+            ),
+            (
+                "model.q8.gguf",
+                "e1ab3d6a1a6835ab73ac1fc1b326c9a8238292c101d2050296413ab30dba7681",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "842930df459e1d636cdd3414cd60ab2631ebfdff29460a922415e506b1cc5ed1",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-sv",
+        "sv",
+        "Swedish",
+        [
+            (
+                "config.json",
+                "d339433a2bc290fa04b5fe9aab234a212bb4d1f73716e633f501315262d170de",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "745289630cf815bf934e4fc714223521fc1e3ac24fa5a65eb0f27fc1c6679785",
+                278_374,
+            ),
+            (
+                "model.q8.gguf",
+                "f984704038ee06eed82f028cc831d92ce17b2fa5e87ae5efa48e3414e5839ab3",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "6953a55b8c8572aa157cd15e53b08c0617c2ba41e1c07001f271f7f13e42e846",
+                256_136,
+            ),
+        ],
+    ),
+    ("phonon-40m-en", "en", "English", [("", "", 0); 4]),
+    ("phonon-40m-pl", "pl", "Polish", [("", "", 0); 4]),
 ];
 
 /// The Hugging Face token for gated downloads: `HF_TOKEN` (the
@@ -155,7 +509,7 @@ struct Row {
     name: String,
     licence: &'static str,
     gated: bool,
-    files: &'static [FileSpec],
+    files: Vec<FileSpec>,
 }
 
 fn rows() -> Vec<Row> {
@@ -166,9 +520,9 @@ fn rows() -> Vec<Row> {
         name: "Phonon 31m (English)".to_string(),
         licence: "Apache-2.0",
         gated: false,
-        files: PHONON_31M_EN_FILES,
+        files: PHONON_31M_EN_FILES.to_vec(),
     }];
-    for (id, locale, display) in PHONON_40M {
+    for (id, locale, display, files) in PHONON_40M {
         rows.push(Row {
             id,
             repo: id,
@@ -176,7 +530,15 @@ fn rows() -> Vec<Row> {
             name: format!("Phonon 40m ({display})"),
             licence: "CC-BY-NC-4.0",
             gated: true,
-            files: &[],
+            files: files
+                .iter()
+                .filter(|(name, sha, _)| !name.is_empty() && !sha.is_empty())
+                .map(|(name, sha, bytes)| FileSpec {
+                    name,
+                    sha256: sha,
+                    bytes: *bytes,
+                })
+                .collect(),
         });
     }
     rows
@@ -402,7 +764,7 @@ fn install_locked(
 
     let mut files: Vec<String> = Vec::new();
     let mut done = 0u64;
-    for spec in row.files {
+    for spec in &row.files {
         let band_start = 0.02 + 0.93 * done as f64 / total_bytes as f64;
         let band_end = 0.02 + 0.93 * (done + spec.bytes) as f64 / total_bytes as f64;
         let banded =
@@ -475,7 +837,13 @@ mod tests {
         for r in rows.iter().filter(|r| r.id.starts_with("phonon-40m-")) {
             assert!(r.gated, "{} gated", r.id);
             assert_eq!(r.licence, "CC-BY-NC-4.0");
-            assert!(r.files.is_empty(), "no unverifiable file list");
+            if r.id == "phonon-40m-en" || r.id == "phonon-40m-pl" {
+                // not yet approved for this account: no pinned digests
+                assert!(r.files.is_empty(), "{} has no digest yet", r.id);
+            } else {
+                assert_eq!(r.files.len(), 4, "{}: the verified quartet", r.id);
+                assert!(r.files.iter().all(|f| f.sha256.len() == 64));
+            }
         }
         // Ids are distinct, and every row carries its own locale (English
         // has two checkpoints, 31m and 40m, so locales may repeat — the id
@@ -512,6 +880,55 @@ mod tests {
         if !e.installed {
             assert!(matches!(e.availability, Availability::Blocked { .. }));
         }
+    }
+
+    /// Approved access, end to end: install a gated checkpoint with the
+    /// token, then load it by modelId and speak. Opt-in (network,
+    /// ~75 MB): `PHONON_GATED_INSTALL=es cargo test --features phonon
+    /// --lib gated_install -- --nocapture` (the token comes from
+    /// HF_TOKEN or the local `hf auth` file).
+    #[test]
+    fn gated_install_and_speak_with_approved_access() {
+        let Ok(lang) = std::env::var("PHONON_GATED_INSTALL") else {
+            eprintln!("PHONON_GATED_INSTALL not set; skipping");
+            return;
+        };
+        let _env = gated_env();
+        if std::env::var_os("HF_TOKEN").is_none() {
+            let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+            let Ok(token) = std::fs::read_to_string(home.join(".cache/huggingface/token")) else {
+                eprintln!("no HF token; skipping");
+                return;
+            };
+            std::env::set_var("HF_TOKEN", token.trim());
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix("phonon-gated-")
+            .tempdir_in(std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from))
+            .expect("tempdir");
+        std::env::set_var("TTS_MODELS_DIR", tmp.path());
+        let id = format!("phonon-40m-{lang}");
+        install_locked(&id, &|_, _| {}, &|| false).expect("gated install with approved access");
+        assert!(resolve_installed_files(&id).is_some(), "the id resolves");
+
+        // Load by modelId and speak.
+        let creds = serde_json::json!({ "modelId": id, "language": lang }).to_string();
+        let engine = crate::factory::create_engine("phonon", &creds).expect("engine");
+        let mut bytes = 0usize;
+        engine
+            .speak(
+                "Hello from the forty million model.",
+                Some("default"),
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut |pcm: &[u8]| bytes += pcm.len()),
+                None,
+                None,
+            )
+            .expect("speak with the gated checkpoint");
+        eprintln!("{id}: installed and delivered {bytes} bytes");
+        assert!(bytes > 0, "audio from the gated checkpoint");
     }
 
     #[test]
