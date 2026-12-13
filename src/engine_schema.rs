@@ -437,7 +437,7 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::text("p2gLang", "P2G language tag")
                     .help("Optional: the ByT5 model tag (e.g. eng-US); default = the engine's language"),
             ],
-            EngineCapabilityInfo::new(false, false, true, true, false, false, false, true).note(
+            EngineCapabilityInfo::new(false, false, true, true, false, true, false, true).note(
                 "Native streaming (very low latency); no SSML parser, marks, rate or pitch (rate/pitch ignored, volume is PCM gain); \
                  word timings estimated unless the word-align middleware is configured; IPA <phoneme> via the P2G middleware when p2gModel is set. \
                  ENGLISH 31m MODEL: Apache-2.0; the 15-language 40m models are CC-BY-NC 4.0 (non-commercial) and voices have their own terms",
@@ -767,6 +767,24 @@ mod tests {
         assert_ne!(region.choices.len(), 0);
         assert!(azure.capabilities.supports_streaming);
         assert!(!azure.capabilities.static_voice_catalog);
+    }
+
+    /// #177: Phonon streams natively (frame-by-frame through the
+    /// `on_chunk`/`stream_with` path) — the capability flag must say so,
+    /// and this check keeps a future edit from regressing it silently.
+    #[test]
+    #[cfg(feature = "phonon")]
+    fn phonon_declares_native_streaming_and_pcm_only_rate() {
+        let phonon = engine_setup_schemas()
+            .into_iter()
+            .find(|s| s.id == "phonon")
+            .expect("phonon setup");
+        assert!(
+            phonon.capabilities.supports_streaming,
+            "Phonon streams natively"
+        );
+        assert!(!phonon.capabilities.supports_rate, "rate is not applied");
+        assert!(phonon.capabilities.supports_volume, "volume is PCM gain");
     }
 
     #[test]

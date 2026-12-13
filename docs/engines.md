@@ -288,7 +288,15 @@ Pocket TTS, like our `pocket` engine. Enable with `--features phonon`.
 weights (`f32`, `q8`, …; empty = auto: the q8 GGUF when present).
 `language` selects text normalization (`en fr de es pt ar hi ko pl sv
 fi no it nl ja`, or `none`; default `en`), `voice` a registered voice,
-and `temperature`/`seed` the sampling. Build consumers with
+and `temperature`/`seed` the sampling.
+
+**Voice import vs voice cloning**: `voiceFile` *imports* an existing
+voice (a `.safetensors` from the Phonon voice catalog or Gradium
+Studio), registered under its file stem. It is not cloning: the
+released checkpoints ship no speaker encoder, so a voice cannot be
+made from a recording, and the engine is not registered in the
+cloning factory. Design or clone a voice in Gradium Studio, then
+import the file here. Build consumers with
 `--release` for synthesis (debug builds are ~10× slower).
 
 Supported: plain text, streaming audio, voices, per-call language,
@@ -509,5 +517,7 @@ cargo test --locked --no-default-features --features googletrans --lib googletra
 ~~~
 
 This engine uses the undocumented consumer endpoint. Availability and permitted
-use depend on Google. Review the [applicable Google terms](https://policies.google.com/terms)
+use depend on Google: [Google Translate's crawler rules](https://translate.google.com/robots.txt)
+disallow the endpoint's path, so treat it as experimental and off by default.
+Review the [applicable Google terms](https://policies.google.com/terms)
 before enabling it in a product. Google Cloud TTS remains a separate engine.

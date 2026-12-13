@@ -622,6 +622,12 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # #177: the Node ABI suite dlopens the native library, so the job
+      # needs one built in this run (the default Linux leg).
+      - uses: actions/download-artifact@v4
+        with:
+          name: lib-system-cloud-x86_64-linux
+          path: native-lib
       - name: Check token + publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -635,9 +641,25 @@ jobs:
             echo "NPM_TOKEN secret not set - skipping npm publish (run 'npm publish --access public' locally or add the secret)"
             exit 0
           fi
+          so=$(ls "$GITHUB_WORKSPACE/native-lib"/*.so 2>/dev/null | head -1)
+          if [ -z "$so" ]; then
+            echo "no Linux native library artifact - cannot run the ABI suite" >&2
+            exit 1
+          fi
+          export TTS_WRAPPER_LIB=$so
+          echo "native library: $TTS_WRAPPER_LIB"
           npm install --no-fund --no-audit
           npm test
-          npm publish --access public
+          # Verify the package identity before publishing (the Node
+          # package is versioned independently of the crate).
+          node -e '
+            const p = require("./package.json");
+            if (p.name !== "@aactools/tts-wrapper") throw new Error("unexpected name " + p.name);
+            if (!/^\d+\.\d+\.\d+/.test(p.version) || p.version === "0.0.0")
+              throw new Error("unexpected version " + p.version);
+            console.log("publishing", p.name + "@" + p.version);
+          '
+          npm publish --access public"
 
   # ── Offline engine shared libraries ────────────────────────────────
   # Build libomnivoice + libqwen3tts (+ their GGML deps) for each

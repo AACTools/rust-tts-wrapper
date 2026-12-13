@@ -267,14 +267,26 @@ test("#102 sherpa catalogue contract when compiled in", () => {
 // No test here touches the network: bogus engines and missing recordings
 // must fail before any provider call.
 
-test("cloning engines include the cloud providers", () => {
+// The suite also runs against release artifacts built without `cloning`
+// (the npm publish job downloads the default Linux library), so the
+// cloning-only tests skip with a visible reason instead of failing.
+const CLONING_SKIP = (() => {
+  try {
+    VoiceCloner.cloningEngines();
+    return false;
+  } catch {
+    return "native library built without the `cloning` feature";
+  }
+})();
+
+test("cloning engines include the cloud providers", { skip: CLONING_SKIP }, () => {
   const engines = VoiceCloner.cloningEngines();
   for (const expected of ["azure", "google", "elevenlabs", "qwen"]) {
     assert.ok(engines.includes(expected), `${expected} in ${engines}`);
   }
 });
 
-test("bogus cloning engine surfaces the native error", () => {
+test("bogus cloning engine surfaces the native error", { skip: CLONING_SKIP }, () => {
   assert.throws(
     () =>
       VoiceCloner.cloneVoice("bogus-clone-engine", null, {

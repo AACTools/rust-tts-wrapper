@@ -34,6 +34,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+/// The checkpoint's output rate (the Mimi codec's 24 kHz; the live
+/// tests assert it from the delivered audio).
+pub(crate) const PHONON_SAMPLE_RATE: u32 = 24_000;
+
 /// Construction and per-engine parameters for [`PhononEngine`].
 #[derive(Clone, Debug)]
 pub struct PhononParams {
@@ -323,7 +327,7 @@ impl TtsEngine for PhononEngine {
         if let Some(cb) = on_boundary {
             // sample counts and ms offsets are far below f32 precision.
             #[allow(clippy::cast_precision_loss)]
-            let total_secs = delivered as f32 / 24_000.0;
+            let total_secs = delivered as f32 / PHONON_SAMPLE_RATE as f32;
             if total_secs > 0.0 {
                 let boundaries = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
                 for b in &boundaries {
@@ -368,6 +372,36 @@ impl TtsEngine for PhononEngine {
     fn stop(&self) -> TtsResult<()> {
         self.stop_requested.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn synth_to_wav(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+    ) -> TtsResult<Vec<u8>> {
+        // Collect the (already streaming) PCM into one buffer, then
+        // wrap it in a WAV header at the model's 24 kHz.
+        let pcm: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        self.speak(
+            text,
+            voice,
+            rate,
+            pitch,
+            volume,
+            Some(&mut |chunk: &[u8]| {
+                pcm.lock().map(|mut b| b.extend_from_slice(chunk)).ok();
+            }),
+            None,
+            None,
+        )?;
+        let pcm = pcm.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if pcm.is_empty() {
+            return Err(TtsError("phonon: synthesis produced no audio".into()));
+        }
+        crate::engine::pcm16_mono_to_wav(&pcm, Some(PHONON_SAMPLE_RATE))
     }
 
     fn get_voices(&self) -> TtsResult<Vec<Voice>> {

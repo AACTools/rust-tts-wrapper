@@ -92,6 +92,29 @@ fn phonon_streams_incrementally() {
     );
 }
 
+/// WAV output (#177): a RIFF header at the model's 24 kHz wrapping the
+/// same PCM the streaming path delivers.
+#[test]
+#[ignore = "needs PHONON_MODEL (the checkpoint folder on disk)"]
+fn phonon_wav_output() {
+    let Some(creds) = creds() else {
+        eprintln!("PHONON_MODEL not set; skipping");
+        return;
+    };
+    let engine = create_engine("phonon", &creds).expect("engine");
+    let wav = engine
+        .synth_to_wav("Hello from the WAV path.", None, 1.0, 1.0, 1.0)
+        .expect("wav synthesis");
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    // 24 kHz mono PCM16 in the fmt chunk
+    let rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    assert_eq!(rate, 24_000, "the checkpoint's sample rate");
+    let channels = u16::from_le_bytes([wav[22], wav[23]]);
+    assert_eq!(channels, 1);
+    assert!(wav.len() > 44 + 9_600, "audio after the header");
+}
+
 /// `get_voices`: every registered voice comes through with a well-formed
 /// BCP-47 tag, a display name and the phonon provider.
 #[test]
