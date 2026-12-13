@@ -514,9 +514,16 @@ pub(crate) mod install {
     /// finding: ureq's default drops it on EVERY redirect, so an
     /// approved token could never authenticate).
     pub(crate) fn hf_agent() -> ureq::Agent {
-        ureq::AgentBuilder::new()
+        agent_builder()
             .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
             .build()
+    }
+
+    /// A read timeout on every download: a connection that stops
+    /// responding (host sleep, a dead peer) errors out instead of
+    /// hanging the install forever (GH #192).
+    fn agent_builder() -> ureq::AgentBuilder {
+        ureq::AgentBuilder::new().timeout_read(std::time::Duration::from_secs(60))
     }
 
     /// A fetcher for gated URLs: the same ureq path plus a bearer token
@@ -595,6 +602,60 @@ pub(crate) mod install {
             sink(&buf[..n])?;
         }
         Ok(total)
+    }
+
+    /// Stage a file, reusing one already verified in a previous
+    /// attempt (GH #192): an interrupted multi-file install must not
+    /// re-download files that completed. `staging_file` is kept when
+    /// its bytes hash to `sha256`; otherwise the download runs (the
+    /// `.part` at `part` resumes it) and the verified file moves in.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_or_reuse(
+        fetcher: &dyn HttpFetch,
+        url: &str,
+        sha256: &str,
+        part: &Path,
+        staging_file: &Path,
+        expected_bytes: u64,
+        progress: ProgressFn<'_>,
+        cancel: CancelFn<'_>,
+    ) -> Result<(), InstallError> {
+        if staging_file.is_file() {
+            if file_matches_sha256(staging_file, sha256)? {
+                // Completed and verified by the previous attempt.
+                progress(0.74, "verify");
+                return Ok(());
+            }
+            // A corrupt leftover: drop it and fetch afresh.
+            std::fs::remove_file(staging_file).ok();
+        }
+        fetch_verified(fetcher, url, sha256, part, expected_bytes, progress, cancel)?;
+        std::fs::rename(part, staging_file).map_err(|e| InstallError::Io("part rename".into(), e))
+    }
+
+    /// Does the file's content hash to `expected` (hex)?
+    fn file_matches_sha256(path: &Path, expected: &str) -> Result<bool, InstallError> {
+        use sha2::Digest as _;
+        let mut f =
+            std::fs::File::open(path).map_err(|e| InstallError::Io("reuse open".into(), e))?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f
+                .read(&mut buf)
+                .map_err(|e| InstallError::Io("reuse read".into(), e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let digest = hasher.finalize();
+        let mut got = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            got.push(HEX[(b >> 4) as usize] as char);
+            got.push(HEX[(b & 0xf) as usize] as char);
+        }
+        Ok(got.eq_ignore_ascii_case(expected))
     }
 
     /// Magic bytes for the archive formats the installer extracts
@@ -1252,6 +1313,113 @@ mod tests {
         assert_eq!(body, "hello");
         assert_eq!(first.as_deref(), Some("Bearer secret"));
         assert_eq!(second, None, "cross-host redirect drops the token");
+    }
+
+    // ── interrupted-install reuse (#192) ──
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    #[derive(Default)]
+    struct CountingFetch(std::sync::atomic::AtomicUsize);
+
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    impl install::HttpFetch for CountingFetch {
+        fn get_range(
+            &self,
+            _url: &str,
+            _from: u64,
+            sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<Option<u64>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // ≥ MIN_DOWNLOAD_BYTES (a 5-byte body is rejected as implausible)
+            let body = [b'a'; 2048];
+            sink(&body)?;
+            Ok(Some(2048))
+        }
+    }
+
+    /// A retry must not re-download a file the previous attempt
+    /// completed: a verified staging file is kept (zero fetches), a
+    /// corrupt one is replaced, and an absent one is fetched.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn fetch_or_reuse_skips_verified_staging_files() {
+        use sha2::Digest as _;
+        let sha = {
+            use std::fmt::Write as _;
+            let d = sha2::Sha256::digest([b'a'; 2048]);
+            d.iter().fold(String::new(), |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            })
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staged.bin");
+        let part = tmp.path().join("p.part");
+        let fetch = CountingFetch::default();
+        let n = || fetch.0.load(std::sync::atomic::Ordering::Relaxed);
+
+        // Already verified: no download.
+        std::fs::write(&staging, [b'a'; 2048]).expect("write");
+        install::fetch_or_reuse(
+            &fetch,
+            "http://x",
+            &sha,
+            &part,
+            &staging,
+            5,
+            &|_, _| {},
+            &|| false,
+        )
+        .expect("reuse");
+        assert_eq!(n(), 0, "a verified staging file is reused");
+
+        // Corrupt leftover: fetched once and replaced.
+        std::fs::write(&staging, b"WRONG").expect("write");
+        install::fetch_or_reuse(
+            &fetch,
+            "http://x",
+            &sha,
+            &part,
+            &staging,
+            5,
+            &|_, _| {},
+            &|| false,
+        )
+        .expect("refetch");
+        assert_eq!(n(), 1);
+        assert_eq!(std::fs::read(&staging).expect("read"), [b'a'; 2048]);
+
+        // Absent: fetched.
+        std::fs::remove_file(&staging).expect("rm");
+        install::fetch_or_reuse(
+            &fetch,
+            "http://x",
+            &sha,
+            &part,
+            &staging,
+            5,
+            &|_, _| {},
+            &|| false,
+        )
+        .expect("fetch");
+        assert_eq!(n(), 2);
     }
 
     /// The FETCHER (not just the agent) keeps the token across the

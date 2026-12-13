@@ -5,7 +5,7 @@
 //! `models_dir/<id>/`, and voices for the installed set.
 
 use crate::local_models::install::{
-    atomic_swap, fetch_verified, preflight_disk, with_install_lock, InstallManifest, UreqFetcher,
+    atomic_swap, fetch_or_reuse, preflight_disk, with_install_lock, InstallManifest, UreqFetcher,
     MANIFEST_NAME,
 };
 use crate::local_models::{
@@ -368,17 +368,18 @@ fn fetch_one_with(
     cancel: CancelFn<'_>,
 ) -> Result<(), InstallError> {
     let part = dir.join(format!(".{id}-{}.part", spec.name));
-    fetch_verified(
+    // A retry reuses files that completed in the previous attempt
+    // (#192) instead of re-downloading them.
+    fetch_or_reuse(
         fetcher,
         &spec.url,
         spec.sha256,
         &part,
+        &staging.join(spec.name),
         (spec.size_mb * 1_000_000.0).round() as u64,
         progress,
         cancel,
-    )?;
-    std::fs::rename(&part, staging.join(spec.name))
-        .map_err(|e| InstallError::Io("part rename".into(), e))
+    )
 }
 
 #[cfg(test)]

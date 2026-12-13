@@ -247,7 +247,7 @@ fn install_locked(
     cancel: CancelFn<'_>,
 ) -> Result<(), InstallError> {
     use crate::local_models::install::{
-        atomic_swap, fetch_verified, preflight_disk, InstallManifest, UreqFetcher,
+        atomic_swap, fetch_or_reuse, preflight_disk, InstallManifest, UreqFetcher,
     };
     let Some(row) = row_for(id) else {
         return Err(InstallError::ModelNotFound);
@@ -274,17 +274,18 @@ fn install_locked(
         let banded =
             |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
         let part = dir.join(format!(".{id}-{local}.part"));
-        fetch_verified(
+        // A retry reuses files that completed in the previous attempt
+        // (#192) instead of re-downloading them.
+        fetch_or_reuse(
             &UreqFetcher,
             &file_url(remote),
             sha,
             &part,
+            &staging.join(local),
             (mb * 1_000_000.0).round() as u64,
             &banded,
             cancel,
         )?;
-        std::fs::rename(&part, staging.join(local))
-            .map_err(|e| InstallError::Io("stage rename".into(), e))?;
         files.push(local.to_string());
         done += mb;
     }

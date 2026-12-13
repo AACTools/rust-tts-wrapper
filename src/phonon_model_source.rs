@@ -13,7 +13,7 @@
 //! The wrapper code around them is MIT OR Apache-2.0.
 
 use crate::local_models::install::{
-    atomic_swap, fetch_verified, preflight_disk, with_install_lock, InstallManifest, UreqFetcher,
+    atomic_swap, fetch_or_reuse, preflight_disk, with_install_lock, InstallManifest, UreqFetcher,
     MANIFEST_NAME,
 };
 use crate::local_models::Availability;
@@ -779,32 +779,31 @@ fn install_locked(
             |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
         let part = dir.join(format!(".{id}-{}.part", spec.name));
         let url = file_url(row.repo, spec.name);
-        let fetched = match &token {
-            Some(token) => {
-                let fetcher = crate::local_models::install::BearerFetcher { token };
-                fetch_verified(
-                    &fetcher,
-                    &url,
-                    spec.sha256,
-                    &part,
-                    spec.bytes,
-                    &banded,
-                    cancel,
-                )
-            }
-            None => fetch_verified(
+        let staging_file = staging.join(spec.name);
+        // A retry reuses files that completed in the previous attempt
+        // (#192) instead of re-downloading them.
+        match &token {
+            Some(token) => fetch_or_reuse(
+                &crate::local_models::install::BearerFetcher { token },
+                &url,
+                spec.sha256,
+                &part,
+                &staging_file,
+                spec.bytes,
+                &banded,
+                cancel,
+            )?,
+            None => fetch_or_reuse(
                 &UreqFetcher,
                 &url,
                 spec.sha256,
                 &part,
+                &staging_file,
                 spec.bytes,
                 &banded,
                 cancel,
-            ),
-        };
-        fetched?;
-        std::fs::rename(&part, staging.join(spec.name))
-            .map_err(|e| InstallError::Io("stage rename".into(), e))?;
+            )?,
+        }
         files.push(spec.name.to_string());
         done += spec.bytes;
     }
