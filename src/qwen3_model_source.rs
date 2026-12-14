@@ -257,7 +257,8 @@ fn install_locked(
     preflight_disk(&dir, (total_mb * 1_000_000.0).round() as u64 * 2)?;
 
     let staging = dir.join(format!(".staging-{id}"));
-    std::fs::remove_dir_all(&staging).ok();
+    // Keep staging across attempts: fetch_or_reuse re-verifies completed
+    // files against their digests (#194) instead of re-downloading them.
     std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
 
     // (repo file, installed name, sha256, size MB)
