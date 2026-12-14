@@ -638,20 +638,26 @@ impl ModelSource for PhononModelSource {
     }
 
     fn uninstall(&self, id: &str) -> Result<(), InstallError> {
-        let dir = models_dir().join(id);
-        if !dir.exists() {
-            return Err(InstallError::ModelNotFound);
-        }
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| InstallError::InUse(format!("cannot remove {}: {e}", dir.display())))?;
-        let root = models_dir();
-        std::fs::remove_dir_all(root.join(format!(".staging-{id}"))).ok();
-        if let Some(row) = row_for(id) {
-            for f in row.files {
-                std::fs::remove_file(root.join(format!(".{id}-{}.part", f.name))).ok();
+        // Serialize with installs: a concurrent install would otherwise
+        // recreate files under us.
+        with_install_lock(|| {
+            let dir = models_dir().join(id);
+            if !dir.exists() {
+                return Err(InstallError::ModelNotFound);
             }
-        }
-        Ok(())
+            std::fs::remove_dir_all(&dir).map_err(|e| {
+                InstallError::InUse(format!("cannot remove {}: {e}", dir.display()))
+            })?;
+            let root = models_dir();
+            std::fs::remove_dir_all(root.join(format!(".staging-{id}"))).ok();
+            if let Some(row) = row_for(id) {
+                for f in row.files {
+                    std::fs::remove_file(root.join(format!(".{id}-{}.part", f.name))).ok();
+                }
+            }
+            Ok(())
+        })
+        .and_then(std::convert::identity)
     }
 
     /// Adopt a checkpoint folder a user provisioned themselves (the
@@ -738,9 +744,85 @@ fn install_locked(
     install_locked_with(&UreqFetcher, id, progress, cancel)
 }
 
-/// The injectable-fetcher core (the gated rows still use the bearer agent
-/// inside `fetch_or_reuse` through the real path; tests drive the plain
-/// rows with a fake).
+/// Stage `specs` into `.staging-<id>` (preserving verified files from a
+/// previous attempt, pruning stale entries) and return the staged file
+/// names. The gated rows pass a token so each request carries the bearer
+/// header; the plain rows pass none. Shared by the installer and the
+/// hermetic retry test.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn stage_files(
+    fetcher: &dyn crate::local_models::install::HttpFetch,
+    dir: &std::path::Path,
+    id: &str,
+    specs: &[FileSpec],
+    repo: &str,
+    token: Option<&str>,
+    progress: ProgressFn<'_>,
+    cancel: CancelFn<'_>,
+) -> Result<Vec<String>, InstallError> {
+    let staging = dir.join(format!(".staging-{id}"));
+    // Keep the staging dir: a retry reuses the files that completed
+    // (#194) and fetch_or_reuse re-verifies each against its digest.
+    // Stale entries (not part of this checkpoint) are pruned.
+    std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
+    if let Ok(rd) = std::fs::read_dir(&staging) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            if !specs.iter().any(|f| f.name == name) {
+                let path = e.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).ok();
+                } else {
+                    std::fs::remove_file(&path).ok();
+                }
+            }
+        }
+    }
+
+    let total_bytes: u64 = specs.iter().map(|f| f.bytes).sum();
+    let mut files: Vec<String> = Vec::new();
+    let mut done = 0u64;
+    for spec in specs {
+        let band_start = 0.02 + 0.93 * done as f64 / total_bytes as f64;
+        let band_end = 0.02 + 0.93 * (done + spec.bytes) as f64 / total_bytes as f64;
+        let banded =
+            |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
+        let part = dir.join(format!(".{id}-{}.part", spec.name));
+        let url = file_url(repo, spec.name);
+        let staging_file = staging.join(spec.name);
+        // A retry reuses files that completed in the previous attempt
+        // (#192) instead of re-downloading them.
+        match token {
+            Some(token) => fetch_or_reuse(
+                &crate::local_models::install::BearerFetcher { token },
+                &url,
+                spec.sha256,
+                &part,
+                &staging_file,
+                spec.bytes,
+                &banded,
+                cancel,
+            )?,
+            None => fetch_or_reuse(
+                fetcher,
+                &url,
+                spec.sha256,
+                &part,
+                &staging_file,
+                spec.bytes,
+                &banded,
+                cancel,
+            )?,
+        }
+        files.push(spec.name.to_string());
+        done += spec.bytes;
+    }
+    Ok(files)
+}
+
+/// The injectable-fetcher core (the gated rows still use the bearer
+/// agent inside `fetch_or_reuse` through the real path; tests drive the
+/// plain rows with a fake).
 #[allow(clippy::cast_precision_loss)] // progress fractions
 fn install_locked_with(
     fetcher: &dyn crate::local_models::install::HttpFetch,
@@ -779,57 +861,11 @@ fn install_locked_with(
     let dir = models_dir();
     preflight_disk(&dir, total_bytes * 2)?;
 
+    let token_ref = token.as_deref();
+    let files = stage_files(
+        fetcher, &dir, id, &row.files, row.repo, token_ref, progress, cancel,
+    )?;
     let staging = dir.join(format!(".staging-{id}"));
-    // Keep the staging dir: a retry reuses the files that completed
-    // (#194) and fetch_or_reuse re-verifies each against its digest.
-    // Stale entries (not part of this checkpoint) are pruned.
-    std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
-    if let Ok(rd) = std::fs::read_dir(&staging) {
-        for e in rd.filter_map(Result::ok) {
-            let name = e.file_name();
-            if !row.files.iter().any(|f| f.name == name) {
-                std::fs::remove_file(e.path()).ok();
-            }
-        }
-    }
-
-    let mut files: Vec<String> = Vec::new();
-    let mut done = 0u64;
-    for spec in &row.files {
-        let band_start = 0.02 + 0.93 * done as f64 / total_bytes as f64;
-        let band_end = 0.02 + 0.93 * (done + spec.bytes) as f64 / total_bytes as f64;
-        let banded =
-            |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
-        let part = dir.join(format!(".{id}-{}.part", spec.name));
-        let url = file_url(row.repo, spec.name);
-        let staging_file = staging.join(spec.name);
-        // A retry reuses files that completed in the previous attempt
-        // (#192) instead of re-downloading them.
-        match &token {
-            Some(token) => fetch_or_reuse(
-                &crate::local_models::install::BearerFetcher { token },
-                &url,
-                spec.sha256,
-                &part,
-                &staging_file,
-                spec.bytes,
-                &banded,
-                cancel,
-            )?,
-            None => fetch_or_reuse(
-                fetcher,
-                &url,
-                spec.sha256,
-                &part,
-                &staging_file,
-                spec.bytes,
-                &banded,
-                cancel,
-            )?,
-        }
-        files.push(spec.name.to_string());
-        done += spec.bytes;
-    }
 
     let manifest = InstallManifest {
         id: id.to_string(),
@@ -853,6 +889,18 @@ fn install_locked_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restores an environment variable on drop (panic-safe).
+    struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var(self.0, v),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
 
     #[test]
     fn table_shape() {
@@ -970,6 +1018,104 @@ mod tests {
         assert!(bytes > 0, "audio from the gated checkpoint");
     }
 
+    /// #194, hermetic: the staging loop keeps verified files across a
+    /// failed attempt and the retry fetches only what is missing. Tiny
+    /// inline specs (no model cache needed), so CI enforces it.
+    #[test]
+    fn stage_files_preserves_verified_files_across_attempts() {
+        use crate::local_models::install::HttpFetch;
+        use sha2::Digest as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Fake {
+            calls: AtomicUsize,
+            fail_on: Option<usize>,
+        }
+        impl HttpFetch for Fake {
+            fn get_range(
+                &self,
+                url: &str,
+                _from: u64,
+                sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+            ) -> Result<Option<u64>, String> {
+                let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if self.fail_on == Some(n) {
+                    return Err("simulated interruption".into());
+                }
+                // the last URL segment names the file; body = name padded
+                let name = url.rsplit('/').next().unwrap_or_default();
+                let mut body = name.as_bytes().to_vec();
+                body.resize(2048, b'.');
+                sink(&body)?;
+                Ok(Some(2048))
+            }
+        }
+        let body = |name: &str| {
+            let mut b = name.as_bytes().to_vec();
+            b.resize(2048, b'.');
+            b
+        };
+        let spec = |name: &'static str| {
+            let digest = sha2::Sha256::digest(body(name));
+            let mut hex = String::new();
+            for b in &digest {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            FileSpec {
+                name,
+                sha256: Box::leak(hex.into_boxed_str()),
+                bytes: 2048,
+            }
+        };
+        let specs = [spec("a.bin"), spec("b.bin")];
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Attempt 1 fails on the second file, after the first staged.
+        let first = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: Some(2),
+        };
+        let r1 = stage_files(
+            &first,
+            tmp.path(),
+            "t",
+            &specs,
+            "repo",
+            None,
+            &|_, _| {},
+            &|| false,
+        );
+        assert!(r1.is_err(), "interrupted");
+        assert!(
+            tmp.path().join(".staging-t/a.bin").is_file(),
+            "the completed file stays staged"
+        );
+
+        // Attempt 2: only the missing file is fetched.
+        let second = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: None,
+        };
+        let r2 = stage_files(
+            &second,
+            tmp.path(),
+            "t",
+            &specs,
+            "repo",
+            None,
+            &|_, _| {},
+            &|| false,
+        );
+        assert!(r2.is_ok(), "retry completes: {r2:?}");
+        assert_eq!(
+            second.calls.load(Ordering::Relaxed),
+            1,
+            "the verified file must not be fetched again"
+        );
+        assert!(tmp.path().join(".staging-t/b.bin").is_file());
+    }
+
     /// #194: a retry must not re-fetch files that completed before the
     /// interruption. A fake fetcher serves the REAL cached bytes (so the
     /// digests match), fails on the second file of the first attempt,
@@ -1021,6 +1167,9 @@ mod tests {
             files.push((f.name.to_string(), body));
         }
 
+        let _lock = crate::local_models::test_util::env_lock();
+        let saved = std::env::var_os("TTS_MODELS_DIR");
+        let guard = EnvRestore("TTS_MODELS_DIR", saved);
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("TTS_MODELS_DIR", tmp.path());
 
@@ -1038,7 +1187,7 @@ mod tests {
             files: files.clone(),
         };
         let r2 = install_locked_with(&second, "phonon-31m-en", &|_, _| {}, &|| false);
-        std::env::remove_var("TTS_MODELS_DIR");
+        drop(guard);
 
         assert!(r1.is_err(), "the first attempt was interrupted");
         assert!(r2.is_ok(), "the retry completes: {r2:?}");

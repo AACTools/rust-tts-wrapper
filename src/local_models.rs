@@ -564,12 +564,12 @@ pub(crate) mod install {
         sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<Option<u64>, String> {
         // The bearer path must keep the token across Hugging Face's
-        // same-host redirect (see hf_agent); the plain path keeps the
-        // default agent.
+        // same-host redirect (see hf_agent); both paths carry the idle
+        // read timeout (a dead peer must not hang an install, #192).
         let agent = if token.is_some() {
             hf_agent()
         } else {
-            ureq::agent()
+            agent_builder().build()
         };
         let mut req = agent.get(url).set("User-Agent", HTTP_USER_AGENT);
         if let Some(token) = token {
@@ -578,12 +578,20 @@ pub(crate) mod install {
         if from > 0 {
             req = req.set("Range", &format!("bytes={from}-"));
         }
-        let resp = req.call().map_err(|e| format!("{e}"))?;
+        let resp = match req.call() {
+            Ok(r) => r,
+            // 416 = the part file is stale or over-long. ureq reports it as
+            // an error status, so map it here to the caller's
+            // truncate-and-retry path (#194 review).
+            Err(ureq::Error::Status(416, _)) if from > 0 => {
+                return Err("resume-not-supported".into())
+            }
+            Err(e) => return Err(format!("{e}")),
+        };
         // a Range request the server ignored (200 instead of 206)
         // invalidates resume — restart from zero
         let status = resp.status();
-        // 416 = the part file is stale/over-long: same remedy
-        if from > 0 && (status == 200 || status == 416) {
+        if from > 0 && status == 200 {
             return Err("resume-not-supported".into());
         }
         if !(200..300).contains(&status) {
@@ -621,7 +629,10 @@ pub(crate) mod install {
         cancel: CancelFn<'_>,
     ) -> Result<(), InstallError> {
         if staging_file.is_file() {
-            if file_matches_sha256(staging_file, sha256)? {
+            if cancel() {
+                return Err(InstallError::Cancelled);
+            }
+            if file_matches_sha256(staging_file, sha256, cancel)? {
                 // Completed and verified by the previous attempt.
                 progress(0.74, "verify");
                 return Ok(());
@@ -634,7 +645,11 @@ pub(crate) mod install {
     }
 
     /// Does the file's content hash to `expected` (hex)?
-    fn file_matches_sha256(path: &Path, expected: &str) -> Result<bool, InstallError> {
+    fn file_matches_sha256(
+        path: &Path,
+        expected: &str,
+        cancel: CancelFn<'_>,
+    ) -> Result<bool, InstallError> {
         use sha2::Digest as _;
         let mut f =
             std::fs::File::open(path).map_err(|e| InstallError::Io("reuse open".into(), e))?;
@@ -646,6 +661,10 @@ pub(crate) mod install {
                 .map_err(|e| InstallError::Io("reuse read".into(), e))?;
             if n == 0 {
                 break;
+            }
+            // Hashing a multi-GB file must stay cancellable.
+            if cancel() {
+                return Err(InstallError::Cancelled);
             }
             hasher.update(&buf[..n]);
         }
@@ -720,6 +739,22 @@ pub(crate) mod install {
                 }
                 hasher.update(&buf[..read]);
                 remaining -= read as u64;
+            }
+            // A part that is already the COMPLETE file (a crash between
+            // the last byte and the rename, or a leftover from an
+            // uninstall) must not be re-requested: a Range beyond the end
+            // answers 416 forever and wedges the install (#194 review).
+            let hex = |d: &[u8]| {
+                let mut s = String::with_capacity(d.len() * 2);
+                for b in d {
+                    s.push(HEX[(b >> 4) as usize] as char);
+                    s.push(HEX[(b & 0xf) as usize] as char);
+                }
+                s
+            };
+            if hex(&hasher.clone().finalize()).eq_ignore_ascii_case(expected_sha256) {
+                progress(0.74, "verify");
+                return Ok(());
             }
         }
 
@@ -1313,6 +1348,64 @@ mod tests {
         assert_eq!(body, "hello");
         assert_eq!(first.as_deref(), Some("Bearer secret"));
         assert_eq!(second, None, "cross-host redirect drops the token");
+    }
+
+    // ── a complete part file is accepted (#194 review) ──
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    struct NoFetch;
+
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    impl install::HttpFetch for NoFetch {
+        fn get_range(
+            &self,
+            _url: &str,
+            _from: u64,
+            _sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<Option<u64>, String> {
+            panic!("a complete part must not be re-requested");
+        }
+    }
+
+    /// A `.part` holding the COMPLETE file (a crash between the last
+    /// byte and the rename) is accepted without a request. Requesting a
+    /// range beyond the end would 416 forever and wedge the install.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "omnivoice-local",
+        feature = "phonon",
+        feature = "qwen3-local"
+    ))]
+    fn fetch_verified_accepts_a_complete_part_without_a_request() {
+        use sha2::Digest as _;
+        let body = [b'a'; 2048];
+        let sha: String = sha2::Sha256::digest(body)
+            .iter()
+            .fold(String::new(), |mut s, b| {
+                use std::fmt::Write as _;
+                let _ = write!(s, "{b:02x}");
+                s
+            });
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let part = tmp.path().join("complete.part");
+        std::fs::write(&part, body).expect("write");
+        install::fetch_verified(&NoFetch, "http://x", &sha, &part, 2048, &|_, _| {}, &|| {
+            false
+        })
+        .expect("a complete part is accepted");
     }
 
     // ── interrupted-install reuse (#192) ──

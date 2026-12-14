@@ -120,18 +120,24 @@ impl ModelSource for OmnivoiceModelSource {
     }
 
     fn uninstall(&self, id: &str) -> Result<(), InstallError> {
-        let dir = models_dir().join(id);
-        if !dir.exists() {
-            return Err(InstallError::ModelNotFound);
-        }
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| InstallError::InUse(format!("cannot remove {}: {e}", dir.display())))?;
-        let root = models_dir();
-        std::fs::remove_dir_all(root.join(format!(".staging-{id}"))).ok();
-        for name in part_names(id) {
-            std::fs::remove_file(root.join(name)).ok();
-        }
-        Ok(())
+        // Serialize with installs: a concurrent install would otherwise
+        // recreate files under us.
+        with_install_lock(|| {
+            let dir = models_dir().join(id);
+            if !dir.exists() {
+                return Err(InstallError::ModelNotFound);
+            }
+            std::fs::remove_dir_all(&dir).map_err(|e| {
+                InstallError::InUse(format!("cannot remove {}: {e}", dir.display()))
+            })?;
+            let root = models_dir();
+            std::fs::remove_dir_all(root.join(format!(".staging-{id}"))).ok();
+            for name in part_names(id) {
+                std::fs::remove_file(root.join(name)).ok();
+            }
+            Ok(())
+        })
+        .and_then(std::convert::identity)
     }
 
     /// Adopt an existing GGUF pair at `models_dir/<id>` (#106): both
@@ -284,11 +290,29 @@ fn install_locked(
     let staging = dir.join(format!(".staging-{id}"));
     // Keep staging across attempts: fetch_or_reuse re-verifies completed
     // files against their digests (#194) instead of re-downloading them.
+    // Stale entries from an older registry layout are pruned.
     std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
+    let base_name = m.url.rsplit('/').next().unwrap_or("model.gguf");
+    if let Ok(rd) = std::fs::read_dir(&staging) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            let expected = name == base_name
+                || m.extra_files
+                    .iter()
+                    .any(|f| std::ffi::OsStr::new(&f.name) == name);
+            if !expected {
+                let path = e.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).ok();
+                } else {
+                    std::fs::remove_file(&path).ok();
+                }
+            }
+        }
+    }
 
     let mut files: Vec<String> = Vec::new();
     // the base file, then every extra under the same URL directory
-    let base_name = m.url.rsplit('/').next().unwrap_or("model.gguf");
     let url_dir = &m.url[..m.url.rsplit_once('/').map_or(0, |(d, _)| d.len())];
     let mut specs = vec![FetchSpec {
         url: m.url.clone(),
@@ -391,6 +415,61 @@ mod tests {
     /// enables it — the pairing-build drop was the loop-1 must-fix
     /// (proven by a probe, not caught by any compiler error). This
     /// compiles under whichever combo the suite runs.
+    /// The injectable-fetcher seam, driven: a verified staging file is
+    /// reused (no fetch) and a corrupt one is fetched again (#194/#195).
+    #[test]
+    fn fetch_one_with_reuses_verified_staging_files() {
+        use crate::local_models::install::HttpFetch;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Fake(AtomicUsize);
+        impl HttpFetch for Fake {
+            fn get_range(
+                &self,
+                _url: &str,
+                _from: u64,
+                sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+            ) -> Result<Option<u64>, String> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                sink(&[b'a'; 2048])?;
+                Ok(Some(2048))
+            }
+        }
+        use sha2::Digest as _;
+        let sha: String =
+            sha2::Sha256::digest([b'a'; 2048])
+                .iter()
+                .fold(String::new(), |mut s, b| {
+                    use std::fmt::Write as _;
+                    let _ = write!(s, "{b:02x}");
+                    s
+                });
+        let spec = FetchSpec {
+            url: "http://example.invalid/x.gguf".to_string(),
+            name: "x.gguf",
+            sha256: &sha,
+            size_mb: 0.002,
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("mkdir");
+
+        // Verified already: no fetch.
+        std::fs::write(staging.join("x.gguf"), [b'a'; 2048]).expect("write");
+        let f = Fake(AtomicUsize::new(0));
+        fetch_one_with(&f, "t", &spec, tmp.path(), &staging, &|_, _| {}, &|| false).expect("reuse");
+        assert_eq!(f.0.load(Ordering::Relaxed), 0, "verified file reused");
+
+        // Corrupt: fetched and replaced.
+        std::fs::write(staging.join("x.gguf"), b"WRONG").expect("write");
+        let f = Fake(AtomicUsize::new(0));
+        fetch_one_with(&f, "t", &spec, tmp.path(), &staging, &|_, _| {}, &|| false).expect("fetch");
+        assert_eq!(f.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            std::fs::read(staging.join("x.gguf")).expect("read"),
+            [b'a'; 2048]
+        );
+    }
+
     #[test]
     fn sources_lists_omnivoice_when_compiled_in() {
         let ids: Vec<&str> = crate::local_models::sources()

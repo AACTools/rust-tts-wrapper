@@ -167,12 +167,25 @@ impl ModelSource for Qwen3ModelSource {
     }
 
     fn uninstall(&self, id: &str) -> Result<(), InstallError> {
-        let dir = models_dir().join(id);
-        if !dir.exists() {
-            return Err(InstallError::ModelNotFound);
-        }
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| InstallError::InUse(format!("cannot remove {}: {e}", dir.display())))
+        // Serialize with installs: a concurrent install would otherwise
+        // recreate files under us (and a failed install leaves staging +
+        // parts that uninstall must reclaim).
+        with_install_lock(|| {
+            let dir = models_dir().join(id);
+            if !dir.exists() {
+                return Err(InstallError::ModelNotFound);
+            }
+            std::fs::remove_dir_all(&dir).map_err(|e| {
+                InstallError::InUse(format!("cannot remove {}: {e}", dir.display()))
+            })?;
+            let root = models_dir();
+            std::fs::remove_dir_all(root.join(format!(".staging-{id}"))).ok();
+            for local in [WEIGHTS_SLOT, TOKENIZER] {
+                std::fs::remove_file(root.join(format!(".{id}-{local}.part"))).ok();
+            }
+            Ok(())
+        })
+        .and_then(std::convert::identity)
     }
 
     /// Adopt a user-provisioned checkpoint folder: the weights and the
@@ -237,35 +250,37 @@ pub(crate) fn resolve_installed_files(id: &str) -> Option<String> {
     installed(id).then(|| models_dir().join(id).to_string_lossy().into_owned())
 }
 
-/// The locked install: the row's weights into the runtime's fixed slot and
-/// the shared tokenizer, each sha256-gated, then the manifest and an
-/// atomic swap.
+/// Stage the checkpoint's files into `.staging-<id>`, preserving verified
+/// files from a previous attempt (#194) and pruning stale entries. The
+/// fetcher is injectable so a hermetic test can drive the real loop.
 #[allow(clippy::cast_precision_loss)]
-fn install_locked(
+fn stage_files(
+    fetcher: &dyn crate::local_models::install::HttpFetch,
+    dir: &std::path::Path,
     id: &str,
+    specs: &[(&str, &str, &str, f64)],
     progress: ProgressFn<'_>,
     cancel: CancelFn<'_>,
-) -> Result<(), InstallError> {
-    use crate::local_models::install::{
-        atomic_swap, fetch_or_reuse, preflight_disk, InstallManifest, UreqFetcher,
-    };
-    let Some(row) = row_for(id) else {
-        return Err(InstallError::ModelNotFound);
-    };
-    let total_mb = row.size_mb + TOKENIZER_MB;
-    let dir = models_dir();
-    preflight_disk(&dir, (total_mb * 1_000_000.0).round() as u64 * 2)?;
-
+) -> Result<Vec<String>, InstallError> {
+    use crate::local_models::install::fetch_or_reuse;
     let staging = dir.join(format!(".staging-{id}"));
     // Keep staging across attempts: fetch_or_reuse re-verifies completed
     // files against their digests (#194) instead of re-downloading them.
+    // Stale entries from an older checkpoint layout are pruned.
     std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
-
-    // (repo file, installed name, sha256, size MB)
-    let specs = [
-        (row.weights, WEIGHTS_SLOT, row.sha256, row.size_mb),
-        (TOKENIZER, TOKENIZER, TOKENIZER_SHA256, TOKENIZER_MB),
-    ];
+    if let Ok(rd) = std::fs::read_dir(&staging) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            if !specs.iter().any(|s| std::ffi::OsStr::new(s.1) == name) {
+                let path = e.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).ok();
+                } else {
+                    std::fs::remove_file(&path).ok();
+                }
+            }
+        }
+    }
     let total: f64 = specs.iter().map(|s| s.3).sum::<f64>().max(1.0);
     let mut done = 0.0f64;
     let mut files: Vec<String> = Vec::new();
@@ -275,10 +290,8 @@ fn install_locked(
         let banded =
             |f: f64, stage: &str| progress(band_start + (band_end - band_start) * f, stage);
         let part = dir.join(format!(".{id}-{local}.part"));
-        // A retry reuses files that completed in the previous attempt
-        // (#192) instead of re-downloading them.
         fetch_or_reuse(
-            &UreqFetcher,
+            fetcher,
             &file_url(remote),
             sha,
             &part,
@@ -287,9 +300,36 @@ fn install_locked(
             &banded,
             cancel,
         )?;
-        files.push(local.to_string());
+        files.push((*local).to_string());
         done += mb;
     }
+    Ok(files)
+}
+
+/// The locked install: the row's weights into the runtime's fixed slot and
+/// the shared tokenizer, each sha256-gated, then the manifest and an
+/// atomic swap.
+#[allow(clippy::cast_precision_loss)]
+fn install_locked(
+    id: &str,
+    progress: ProgressFn<'_>,
+    cancel: CancelFn<'_>,
+) -> Result<(), InstallError> {
+    use crate::local_models::install::{atomic_swap, preflight_disk, InstallManifest, UreqFetcher};
+    let Some(row) = row_for(id) else {
+        return Err(InstallError::ModelNotFound);
+    };
+    let total_mb = row.size_mb + TOKENIZER_MB;
+    let dir = models_dir();
+    preflight_disk(&dir, (total_mb * 1_000_000.0).round() as u64 * 2)?;
+
+    // (repo file, installed name, sha256, size MB)
+    let specs = [
+        (row.weights, WEIGHTS_SLOT, row.sha256, row.size_mb),
+        (TOKENIZER, TOKENIZER, TOKENIZER_SHA256, TOKENIZER_MB),
+    ];
+    let files = stage_files(&UreqFetcher, &dir, id, &specs, progress, cancel)?;
+    let staging = dir.join(format!(".staging-{id}"));
 
     InstallManifest {
         id: id.to_string(),
@@ -372,6 +412,70 @@ mod tests {
         assert!(
             resolved.is_some(),
             "the installed checkpoint resolves by id"
+        );
+    }
+
+    /// #194, hermetic: a failed attempt's verified file is reused by the retry.
+    #[test]
+    fn stage_files_preserves_verified_files_across_attempts() {
+        use crate::local_models::install::HttpFetch;
+        use sha2::Digest as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Fake {
+            calls: AtomicUsize,
+            fail_on: Option<usize>,
+        }
+        impl HttpFetch for Fake {
+            fn get_range(
+                &self,
+                _url: &str,
+                _from: u64,
+                sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+            ) -> Result<Option<u64>, String> {
+                let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if self.fail_on == Some(n) {
+                    return Err("simulated interruption".into());
+                }
+                sink(&[b'a'; 2048])?;
+                Ok(Some(2048))
+            }
+        }
+        let sha: String =
+            sha2::Sha256::digest([b'a'; 2048])
+                .iter()
+                .fold(String::new(), |mut s, b| {
+                    use std::fmt::Write as _;
+                    let _ = write!(s, "{b:02x}");
+                    s
+                });
+        let specs = [
+            ("w.gguf", "qwen3-tts-0.6b-f16.gguf", sha.as_str(), 0.002),
+            (
+                "t.gguf",
+                "qwen3-tts-tokenizer-f16.gguf",
+                sha.as_str(),
+                0.002,
+            ),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let first = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: Some(2),
+        };
+        assert!(stage_files(&first, tmp.path(), "t", &specs, &|_, _| {}, &|| false).is_err());
+        assert!(tmp
+            .path()
+            .join(".staging-t/qwen3-tts-0.6b-f16.gguf")
+            .is_file());
+        let second = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: None,
+        };
+        stage_files(&second, tmp.path(), "t", &specs, &|_, _| {}, &|| false).expect("retry");
+        assert_eq!(
+            second.calls.load(Ordering::Relaxed),
+            1,
+            "only the missing file"
         );
     }
 
