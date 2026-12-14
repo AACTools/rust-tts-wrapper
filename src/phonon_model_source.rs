@@ -735,6 +735,19 @@ fn install_locked(
     progress: ProgressFn<'_>,
     cancel: CancelFn<'_>,
 ) -> Result<(), InstallError> {
+    install_locked_with(&UreqFetcher, id, progress, cancel)
+}
+
+/// The injectable-fetcher core (the gated rows still use the bearer agent
+/// inside `fetch_or_reuse` through the real path; tests drive the plain
+/// rows with a fake).
+#[allow(clippy::cast_precision_loss)] // progress fractions
+fn install_locked_with(
+    fetcher: &dyn crate::local_models::install::HttpFetch,
+    id: &str,
+    progress: ProgressFn<'_>,
+    cancel: CancelFn<'_>,
+) -> Result<(), InstallError> {
     let Some(row) = row_for(id) else {
         return Err(InstallError::ModelNotFound);
     };
@@ -767,8 +780,18 @@ fn install_locked(
     preflight_disk(&dir, total_bytes * 2)?;
 
     let staging = dir.join(format!(".staging-{id}"));
-    std::fs::remove_dir_all(&staging).ok();
+    // Keep the staging dir: a retry reuses the files that completed
+    // (#194) and fetch_or_reuse re-verifies each against its digest.
+    // Stale entries (not part of this checkpoint) are pruned.
     std::fs::create_dir_all(&staging).map_err(|e| InstallError::Io("staging mkdir".into(), e))?;
+    if let Ok(rd) = std::fs::read_dir(&staging) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name();
+            if !row.files.iter().any(|f| f.name == name) {
+                std::fs::remove_file(e.path()).ok();
+            }
+        }
+    }
 
     let mut files: Vec<String> = Vec::new();
     let mut done = 0u64;
@@ -794,7 +817,7 @@ fn install_locked(
                 cancel,
             )?,
             None => fetch_or_reuse(
-                &UreqFetcher,
+                fetcher,
                 &url,
                 spec.sha256,
                 &part,
@@ -945,6 +968,87 @@ mod tests {
             .expect("speak with the gated checkpoint");
         eprintln!("{id}: installed and delivered {bytes} bytes");
         assert!(bytes > 0, "audio from the gated checkpoint");
+    }
+
+    /// #194: a retry must not re-fetch files that completed before the
+    /// interruption. A fake fetcher serves the REAL cached bytes (so the
+    /// digests match), fails on the second file of the first attempt,
+    /// then the retry's fetch count is asserted to cover only the
+    /// remaining files.
+    #[test]
+    fn retry_reuses_completed_staging_files() {
+        use crate::local_models::install::HttpFetch;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Fake {
+            calls: AtomicUsize,
+            fail_on: Option<usize>,
+            files: Vec<(String, Vec<u8>)>,
+        }
+        impl HttpFetch for Fake {
+            fn get_range(
+                &self,
+                url: &str,
+                _from: u64,
+                sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+            ) -> Result<Option<u64>, String> {
+                let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if self.fail_on == Some(n) {
+                    return Err("simulated interruption".into());
+                }
+                let name = url.rsplit('/').next().unwrap_or_default();
+                let (_, body) = self
+                    .files
+                    .iter()
+                    .find(|(f, _)| f == name)
+                    .ok_or_else(|| format!("fake has no {name}"))?;
+                sink(body)?;
+                Ok(Some(body.len() as u64))
+            }
+        }
+
+        // Real bytes from the local cache (skip without it).
+        let cache = std::env::var_os("HOME")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+            .join(".cache/rust-tts-wrapper/phonon-31m-en");
+        let row = row_for("phonon-31m-en").expect("row");
+        let mut files = Vec::new();
+        for f in &row.files {
+            let Ok(body) = std::fs::read(cache.join(f.name)) else {
+                eprintln!("no cached {}; skipping", f.name);
+                return;
+            };
+            files.push((f.name.to_string(), body));
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("TTS_MODELS_DIR", tmp.path());
+
+        // Attempt 1: file 1 completes, file 2 is interrupted.
+        let first = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: Some(2),
+            files: files.clone(),
+        };
+        let r1 = install_locked_with(&first, "phonon-31m-en", &|_, _| {}, &|| false);
+        // Attempt 2: everything left is fetched.
+        let second = Fake {
+            calls: AtomicUsize::new(0),
+            fail_on: None,
+            files: files.clone(),
+        };
+        let r2 = install_locked_with(&second, "phonon-31m-en", &|_, _| {}, &|| false);
+        std::env::remove_var("TTS_MODELS_DIR");
+
+        assert!(r1.is_err(), "the first attempt was interrupted");
+        assert!(r2.is_ok(), "the retry completes: {r2:?}");
+        // 4 files: the first is reused, so the retry fetches 3.
+        assert_eq!(first.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            second.calls.load(Ordering::Relaxed),
+            files.len() - 1,
+            "the completed file must not be fetched again"
+        );
     }
 
     #[test]
