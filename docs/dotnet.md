@@ -23,7 +23,11 @@ The package ships Windows native libraries under
 `runtimes/win-x64/native/` (+ `win-x86`), so a standard
 `dotnet publish -r win-x64` resolves `rust_tts_wrapper.dll` with **no
 manual DLL placement**. The win-x64 build also bundles the offline
-engine DLLs (qwen3tts, omnivoice, ggml). On Linux/macOS, build the
+engine DLLs (qwen3tts, omnivoice, ggml). Both builds carry the Phonon
+engine (pure Rust — checkpoint models are downloaded on demand, see
+the engines doc); the win-x86 build excludes the ort-dependent
+engines (pocket-timing). The `.nupkg` is attached to each GitHub
+release as well as published to NuGet.org. On Linux/macOS, build the
 native library from source and point `TTS_WRAPPER_LIB` at it.
 
 > Out-of-process hosts loading your assembly need the app directory on
