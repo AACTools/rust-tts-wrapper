@@ -1,6 +1,6 @@
 [package]
 name = "rust-tts-wrapper"
-version = "1.21.3"
+version = "1.21.4"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform TTS wrapper with C API — mirrors js-tts-wrapper / SwiftTTSWrapper"

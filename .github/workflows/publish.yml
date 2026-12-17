@@ -914,7 +914,7 @@ jobs:
           for f in nuget-pkg/*.nupkg; do
             [ -f "$f" ] && cp "$f" release-assets/
           done
-          ls release-assets/*.nupkg >/dev/null 2>&1 || echo "WARNING: no .nupkg collected - packing failed upstream (NuGet.org push unaffected)"
+          ls release-assets/*.nupkg >/dev/null 2>&1 || echo "WARNING: no .nupkg collected - packing failed upstream"
           # GH #145: the licence inventory travels with the binaries.
           cp THIRD_PARTY_NOTICES.md release-assets/
           # engine shared libraries: tar each platform into a single

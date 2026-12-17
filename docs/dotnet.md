@@ -25,8 +25,8 @@ The package ships Windows native libraries under
 manual DLL placement**. The win-x64 build also bundles the offline
 engine DLLs (qwen3tts, omnivoice, ggml). Both builds carry the Phonon
 engine (pure Rust — checkpoint models are downloaded on demand, see
-the engines doc); the win-x86 build excludes the ort-dependent
-engines (pocket-timing). The `.nupkg` is attached to each GitHub
+the engines doc); the win-x86 build excludes sherpa-g2p,
+pocket-timing, and the offline engines. The `.nupkg` is attached to each GitHub
 release as well as published to NuGet.org. On Linux/macOS, build the
 native library from source and point `TTS_WRAPPER_LIB` at it.
 
