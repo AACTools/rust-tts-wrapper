@@ -141,7 +141,7 @@ jobs:
           RTW_SKIP_EDGE_LIVE: "1"
         run: |
           $env:PATH = "$env:PATH;$env:QWEN3_TTS_LIB\build;$env:QWEN3_TTS_LIB\ggml\build\src;$env:OMNIVOICE_LIB\build"
-          cargo test --locked --no-default-features --features sapi,cloud,sherpaonnx,sherpa-g2p,qwen3-local,omnivoice-local,pocket-timing,cloning
+          cargo test --locked --no-default-features --features sapi,cloud,sherpaonnx,sherpa-g2p,qwen3-local,omnivoice-local,pocket-timing,cloning,phonon
 
   build:
     name: Build ${{ matrix.label }}
@@ -208,8 +208,9 @@ jobs:
           # --- Sherpa-onnx NuGet builds (Windows) ---
           # These two feed the .NET NuGet package. x64 carries the full local
           # lexicon/G2P bundles (piper-family voices, measured boundaries,
-          # SSML marks). x86 stays sherpa-only: ort's API level (27) exceeds
-          # cannot load there — consumers must fall back to sherpaonnx.
+          # SSML marks) and the flagship offline engines. x86 excludes the
+          # ort-dependent engines (pocket-timing: no i686 ort prebuilt at
+          # API 27) but carries phonon, which is pure Rust.
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             # GH #62: the flagship offline engines ride in the NuGet x64
@@ -227,7 +228,9 @@ jobs:
             # failure must block the release rather than shipping without it.
           - target: i686-pc-windows-msvc
             os: windows-latest
-            features: "sapi,cloud,sherpaonnx,cloning"
+            # phonon rides along: pure Rust (no ort), and 32-bit SAPI
+            # hosts are exactly the consumers who asked for it.
+            features: "sapi,cloud,sherpaonnx,cloning,phonon"
             label: "sapi-cloud-sherpaonnx-i686-windows"
             lib_ext: dll
 
@@ -868,7 +871,11 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [build, npm, offline-engine-libs, notices]
+    # nuget is in needs so the .nupkg artifact exists before the release
+    # job collects assets; the nuget job itself is continue-on-error, so
+    # a packing failure still lets the release publish (without the
+    # .nupkg asset — the NuGet.org push is that job's own concern).
+    needs: [build, npm, offline-engine-libs, notices, nuget]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -890,11 +897,24 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: third-party-notices
+      # The .NET package as a release asset: the Windows team consumes
+      # the in-box DLLs from GitHub releases as well as NuGet.org.
+      # continue-on-error: the nuget job is additive (see its own
+      # continue-on-error); a packing failure must not block the release.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: nuget-package
+          path: nuget-pkg
       - name: Organize release assets
         run: |
           mkdir -p release-assets
           cp artifacts/* release-assets/ 2>/dev/null || true
           cp include/tts_wrapper.h release-assets/
+          for f in nuget-pkg/*.nupkg; do
+            [ -f "$f" ] && cp "$f" release-assets/
+          done
+          ls release-assets/*.nupkg >/dev/null 2>&1 || echo "WARNING: no .nupkg collected - packing failed upstream (NuGet.org push unaffected)"
           # GH #145: the licence inventory travels with the binaries.
           cp THIRD_PARTY_NOTICES.md release-assets/
           # engine shared libraries: tar each platform into a single
