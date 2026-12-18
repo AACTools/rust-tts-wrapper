@@ -190,10 +190,17 @@ pub fn read_tokens_txt_public(path: &Path) -> Result<HashSet<String>, LexiconGen
 /// `vits-piper-ku_TR-berfin_renas-medium` (161/161, including the
 /// space symbol at id 3 whose line is `"  3"`).
 ///
-/// No-op (`Ok(false)`) when `tokens.txt` exists, when no usable
-/// `.onnx.json` sits beside an `.onnx`, or when the map is implausibly
-/// small. Writes atomically (temp sibling + rename, the lexicon
-/// generation pattern). Returns `Ok(true)` when a file was written.
+/// Symbols are filtered the way sherpa-onnx's own converter filters
+/// them: single-character only (its Piper token reader `_Exit`s the
+/// host process on a multi-character token), plus no whitespace
+/// symbols other than the space itself. Multi-id lists take the
+/// first id; bare-int values are accepted. Duplicate ids keep the
+/// lexicographically first symbol (deterministic).
+///
+/// No-op (`Ok(false)`) when `tokens.txt` exists, when no
+/// `.onnx.json` with a sibling `.onnx` exists, or when the map is
+/// implausibly small. Writes atomically (temp sibling + rename, the
+/// lexicon generation pattern). Returns `Ok(true)` when written.
 ///
 /// # Errors
 /// Returns an error when a candidate config exists but cannot be
@@ -205,27 +212,24 @@ pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
     if dest.exists() {
         return Ok(false);
     }
-    // Prefer a config whose .onnx sits beside it; else any .onnx.json.
-    let mut with_model: Vec<PathBuf> = Vec::new();
-    let mut any: Vec<PathBuf> = Vec::new();
+    // Only a config whose .onnx sits beside it: an orphaned config
+    // (stale/mismatched) must never lock in a wrong-but-loadable
+    // tokens.txt via the exists-gate above.
+    let mut candidates: Vec<PathBuf> = Vec::new();
     let rd = std::fs::read_dir(model_dir)
         .map_err(|e| LexiconGenError(format!("reading {}: {e}", model_dir.display())))?;
     for entry in rd.filter_map(Result::ok) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.ends_with(".onnx.json") {
+        let Some(stem) = name.strip_suffix(".onnx.json") else {
             continue;
+        };
+        if model_dir.join(format!("{stem}.onnx")).is_file() {
+            candidates.push(entry.path());
         }
-        let stem = &name[..name.len() - ".onnx.json".len()];
-        let onnx = model_dir.join(format!("{stem}.onnx"));
-        if onnx.is_file() {
-            with_model.push(entry.path());
-        }
-        any.push(entry.path());
     }
-    with_model.sort();
-    any.sort();
-    let Some(cfg_path) = with_model.first().or_else(|| any.first()) else {
+    candidates.sort();
+    let Some(cfg_path) = candidates.first() else {
         return Ok(false);
     };
     let text = std::fs::read_to_string(cfg_path)
@@ -235,16 +239,31 @@ pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
     let Some(map) = json.get("phoneme_id_map").and_then(|v| v.as_object()) else {
         return Ok(false);
     };
+    // Iterate in symbol order so duplicate-id winners are
+    // deterministic regardless of serde_json's preserve_order feature.
+    let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
     let mut by_id: BTreeMap<i64, String> = BTreeMap::new();
-    for (symbol, ids) in map {
-        let Some(id) = ids
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(serde_json::Value::as_i64)
-        else {
+    for (symbol, value) in entries {
+        // sherpa-onnx's Piper reader _Exit()s the host process on a
+        // token that is not exactly one UTF-32 codepoint — multi-char
+        // diphthong/pinyin keys must be skipped, as must whitespace
+        // symbols other than the space (a "\n" symbol would write a
+        // blank line + a second space definition). Parity with
+        // sherpa's own converter (`len(s) > 1: continue`).
+        if symbol.chars().count() != 1
+            || (symbol != " " && symbol.chars().next().is_some_and(char::is_whitespace))
+        {
             continue;
-        };
-        if symbol.is_empty() || id < 0 {
+        }
+        let id_opt = value.as_i64().or_else(|| {
+            value
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(serde_json::Value::as_i64)
+        });
+        let Some(id) = id_opt else { continue };
+        if id < 0 {
             continue;
         }
         by_id.entry(id).or_insert_with(|| symbol.clone());
@@ -1341,6 +1360,66 @@ mod tests {
         assert_eq!(lines[14], "a 14");
         // Idempotent: existing file is left alone.
         assert!(!ensure_tokens_txt(dir.path()).expect("noop"));
+    }
+
+    /// Loop-review blockers: multi-char symbols (diphthongs) and
+    /// whitespace symbols other than space must be SKIPPED — sherpa's
+    /// Piper reader _Exit()s the host on a multi-codepoint token.
+    /// Bare-int id values are accepted; multi-id lists take the first.
+    #[test]
+    fn ensure_tokens_txt_skips_host_killing_symbols() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("voice.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("voice.onnx.json"),
+            r#"{"phoneme_id_map": {
+                "_": [0], "^": [1], "$": [2], " ": [3], "!": [4],
+                "'": [5], "(": [6], ")": [7], ",": [8], "-": [9],
+                ".": [10], "aɪ": [11], "\n": [12], "oʊ": 13, "a": 14, "b": [15, 99]
+            }}"#,
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        let lines: Vec<&str> = tokens.lines().collect();
+        // aɪ (11), "\n" (12), oʊ (13) skipped; a (bare int → 14), b (first of [15,99]).
+        assert_eq!(lines.len(), 13, "{tokens}");
+        assert!(lines.iter().all(|l| l.chars().count() >= 3), "{tokens}");
+        assert!(tokens.contains("\na 14\n"), "{tokens}");
+        assert!(tokens.contains("\nb 15\n"), "{tokens}");
+        assert!(!tokens.contains("aɪ") && !tokens.contains("oʊ"), "{tokens}");
+        // No blank lines (the "\n" symbol must not create one).
+        assert!(
+            !tokens.lines().any(|l| l.trim().is_empty() && l != "  3"),
+            "{tokens}"
+        );
+    }
+
+    /// An .onnx.json WITHOUT its sibling .onnx is never used: a stale
+    /// config must not lock in a wrong tokens.txt.
+    #[test]
+    fn ensure_tokens_txt_requires_sibling_onnx() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("orphan.onnx.json"),
+            r#"{"phoneme_id_map": {"a": [0], "b": [1], "c": [2], "d": [3], "e": [4],
+                "f": [5], "g": [6], "h": [7], "i": [8], "j": [9], "k": [10]}}"#,
+        )
+        .unwrap();
+        assert!(!ensure_tokens_txt(dir.path()).expect("orphan refused"));
+        assert!(!dir.path().join("tokens.txt").exists());
+        // With a second, properly paired config present, that one wins
+        // even though the orphan sorts first.
+        std::fs::write(dir.path().join("voice.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("voice.onnx.json"),
+            r#"{"phoneme_id_map": {"a": [0], "b": [1], "c": [2], "d": [3], "e": [4],
+                "f": [5], "g": [6], "h": [7], "i": [8], "j": [9], "z": [10]}}"#,
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("paired derives"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        assert!(tokens.contains("\nz 10\n"), "{tokens}");
     }
 
     #[test]
