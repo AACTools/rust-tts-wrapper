@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "rust-tts-wrapper"
-version = "1.21.5"
+version = "1.21.6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
