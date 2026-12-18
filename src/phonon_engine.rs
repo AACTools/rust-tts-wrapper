@@ -269,7 +269,7 @@ impl TtsEngine for PhononEngine {
         _pitch: f32,
         volume: f32,
         mut on_audio: Option<OnAudioCallback>,
-        on_boundary: Option<OnBoundaryCallback>,
+        mut on_boundary: Option<OnBoundaryCallback>,
         _on_mark: Option<OnMarkCallback>,
     ) -> TtsResult<()> {
         // SSML: the model has no parser. Reuse the engines' derivation
@@ -291,7 +291,20 @@ impl TtsEngine for PhononEngine {
         let gain = volume.clamp(0.0, 4.0);
         let opts = self.options(voice);
 
-        let mut delivered = 0usize; // f32 samples
+        // f32 -> PCM16 LE with the volume gain, shared by both paths.
+        let mut emit_audio = |samples: &[f32]| {
+            if let Some(cb) = on_audio.as_mut() {
+                let mut bytes = Vec::with_capacity(samples.len() * 2);
+                for s in samples {
+                    let v = (s * gain).clamp(-1.0, 1.0);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let pcm = (v * 32_767.0) as i16;
+                    bytes.extend_from_slice(&pcm.to_le_bytes());
+                }
+                cb(&bytes);
+            }
+        };
+
         {
             let synth = self.synth.lock().unwrap_or_else(PoisonError::into_inner);
             // Reset INSIDE the lock: a second speak blocked on the mutex
@@ -301,41 +314,65 @@ impl TtsEngine for PhononEngine {
             let stream = synth
                 .stream_with(&plain, &opts)
                 .map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
-            for chunk in stream {
-                if self.stop_requested.load(Ordering::Relaxed) {
-                    break; // dropping the stream ends generation
-                }
-                let samples =
-                    chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
-                delivered += samples.len();
-                if let Some(cb) = on_audio.as_mut() {
-                    // f32 -> PCM16 LE, with the volume gain.
-                    let mut bytes = Vec::with_capacity(samples.len() * 2);
-                    for s in &samples {
-                        let v = (s * gain).clamp(-1.0, 1.0);
-                        #[allow(clippy::cast_possible_truncation)]
-                        let pcm = (v * 32_767.0) as i16;
-                        bytes.extend_from_slice(&pcm.to_le_bytes());
+            if on_boundary.is_none() {
+                // No boundary consumer: stream live, first audio as
+                // soon as the runtime produces it.
+                for chunk in stream {
+                    if self.stop_requested.load(Ordering::Relaxed) {
+                        break; // dropping the stream ends generation
                     }
-                    cb(&bytes);
+                    let samples =
+                        chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
+                    emit_audio(&samples);
                 }
-            }
-        }
-
-        // No native timings: duration-anchored estimates over what was
-        // delivered (the word-align middleware can make these real).
-        if let Some(cb) = on_boundary {
-            // sample counts and ms offsets are far below f32 precision.
-            #[allow(clippy::cast_precision_loss)]
-            let total_secs = delivered as f32 / PHONON_SAMPLE_RATE as f32;
-            if total_secs > 0.0 {
-                let boundaries = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
-                for b in &boundaries {
+            } else {
+                // #198: with a boundary consumer registered, buffer
+                // the utterance, then hand audio and the (estimated,
+                // duration-scaled) boundaries over in step — the
+                // EstimateFirer batch pattern sherpa-onnx uses: each
+                // word fires once the audio before it has been handed
+                // over, instead of every boundary landing after the
+                // last chunk (hosts that place events at the current
+                // audio position, e.g. SAPI 5, highlighted the whole
+                // sentence at the end). The runtime exposes no total
+                // duration up front, so live estimates cannot be
+                // computed; the no-boundary path above stays streaming.
+                // No native timings (the word-align middleware can
+                // make these real).
+                let mut all: Vec<f32> = Vec::new();
+                for chunk in stream {
+                    if self.stop_requested.load(Ordering::Relaxed) {
+                        break; // dropping the stream ends generation
+                    }
+                    let samples =
+                        chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
+                    all.extend_from_slice(&samples);
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let total_secs = all.len() as f32 / PHONON_SAMPLE_RATE as f32;
+                if total_secs > 0.0 {
+                    let estimates = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
+                    let estimate_plan =
+                        crate::boundaries::EstimatePlan::from_estimates(&estimates, &plain);
+                    let mut firer = crate::boundaries::EstimateFirer::new(estimate_plan, 1.0);
                     #[allow(clippy::cast_precision_loss)]
-                    let start = b.offset as f32 / 1000.0;
-                    #[allow(clippy::cast_precision_loss)]
-                    let end = (b.offset + b.duration) as f32 / 1000.0;
-                    cb(&b.text, start, end, -1, -1, true);
+                    let total = all.len() as u64;
+                    let planned =
+                        firer.plan_batch(0, Some(1), total, total, Some(PHONON_SAMPLE_RATE));
+                    firer.deliver(
+                        &planned,
+                        total,
+                        &mut |e| {
+                            if let Some(cb) = on_boundary.as_deref_mut() {
+                                cb(&e.word, e.start_s, e.end_s, e.char_offset, e.char_len, true);
+                            }
+                        },
+                        &mut |from, to| {
+                            let from = usize::try_from(from).unwrap_or(usize::MAX);
+                            let to = usize::try_from(to).unwrap_or(usize::MAX);
+                            emit_audio(&all[from..to]);
+                        },
+                    );
                 }
             }
         }
@@ -477,5 +514,83 @@ mod tests {
         assert!(matches!(resolve_quant(tmp.path(), ""), Quant::F32));
         assert!(matches!(resolve_quant(tmp.path(), "q8"), Quant::Q80));
         assert!(matches!(resolve_quant(tmp.path(), "q6k"), Quant::Q6k));
+    }
+
+    /// #198: with a boundary callback registered, estimated word
+    /// boundaries are delivered IN STEP with the audio (each word
+    /// fires once the audio before it has been handed over), not all
+    /// after the last chunk — and they carry real char offsets into
+    /// the spoken text instead of -1. Cache-gated like the installer
+    /// retry test: skips when the 31m checkpoint is not installed.
+    #[test]
+    fn boundaries_interleave_with_audio() {
+        use std::sync::{Arc, Mutex};
+        // The installed location, or the layout earlier manual
+        // installs used (~/.cache/rust-tts-wrapper/phonon-31m-en).
+        let model_path = crate::phonon_model_source::resolve_installed_files("phonon-31m-en")
+            .or_else(|| {
+                let dir = std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".cache/rust-tts-wrapper/phonon-31m-en"))?;
+                (dir.join("config.json").is_file() && dir.join("model.q8.gguf").is_file())
+                    .then(|| dir.to_string_lossy().into_owned())
+            });
+        let Some(model_path) = model_path else {
+            eprintln!("skipping: phonon-31m-en not installed locally");
+            return;
+        };
+        let engine = PhononEngine::new(PhononParams {
+            model_path,
+            ..PhononParams::default()
+        })
+        .expect("engine loads");
+        // Ordered event log: "A" per audio callback, "B:<word>@<off>"
+        // per boundary.
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_audio = Arc::clone(&log);
+        let log_boundary = Arc::clone(&log);
+        let text = "Hello from Phonon boundaries today.";
+        engine
+            .speak(
+                text,
+                None,
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut move |_bytes: &[u8]| {
+                    log_audio.lock().expect("log").push("A".to_string());
+                }),
+                Some(&mut move |word: &str,
+                                _start: f32,
+                                _end: f32,
+                                off: i32,
+                                len: i32,
+                                _est: bool| {
+                    log_boundary
+                        .lock()
+                        .expect("log")
+                        .push(format!("B:{word}@{off}+{len}"));
+                }),
+                None,
+            )
+            .expect("speak");
+        let log = log.lock().expect("log");
+        let first_b = log.iter().position(|e| e.starts_with("B:"));
+        let last_a = log.iter().rposition(|e| e == "A");
+        let (Some(first_b), Some(last_a)) = (first_b, last_a) else {
+            panic!("expected audio and boundaries, got {log:?}");
+        };
+        assert!(
+            first_b < last_a,
+            "first boundary must fire before the last audio chunk: {log:?}"
+        );
+        let boundaries: Vec<&String> = log.iter().filter(|e| e.starts_with("B:")).collect();
+        assert_eq!(boundaries.len(), 5, "one per word: {log:?}");
+        for b in &boundaries {
+            let (word, range) = b[2..].split_once('@').expect("word@off");
+            let (off, len) = range.split_once('+').expect("off+len");
+            let off: usize = off.parse().expect("offset parses");
+            let len: usize = len.parse().expect("len parses");
+            assert_eq!(&text[off..off + len], word, "offset resolves: {b}");
+        }
     }
 }

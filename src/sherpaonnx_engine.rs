@@ -551,6 +551,31 @@ fn load_models() -> HashMap<String, SherpaModelInfo> {
         .collect()
 }
 
+/// #201: sherpa-onnx has no SSML support. A `<speak>` document
+/// (`tts_speak_ssml`) handed over raw reaches the model's text
+/// front-end with its attributes intact, and they get spoken
+/// ("version one point zero, xmlns http..."). Convert such input to
+/// the plain text the other no-SSML engines synthesize (expand under
+/// ssml-expand, strip otherwise; the same detection
+/// `EstimatePlan::build` uses). Non-SSML text returns `None` and is
+/// spoken untouched.
+fn ssml_document_to_plain(text: &str) -> Option<String> {
+    if !text.trim_start().to_ascii_lowercase().starts_with("<speak") {
+        return None;
+    }
+    #[cfg(feature = "ssml-expand")]
+    {
+        Some(
+            crate::ssml_expand::expand_ssml_to_text(text)
+                .unwrap_or_else(|| crate::engine::strip_ssml_to_text(text)),
+        )
+    }
+    #[cfg(not(feature = "ssml-expand"))]
+    {
+        Some(crate::engine::strip_ssml_to_text(text))
+    }
+}
+
 impl SherpaOnnxEngine {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn synthesize(
@@ -570,6 +595,10 @@ impl SherpaOnnxEngine {
                     .into(),
             ));
         }
+
+        // #201: never hand a `<speak>` document to the model raw.
+        let ssml_plain = ssml_document_to_plain(text);
+        let text = ssml_plain.as_deref().unwrap_or(text);
 
         let model_info = self.models.get(&self.loaded_model_id).ok_or_else(|| {
             TtsError(format!(
@@ -2524,6 +2553,75 @@ fn build_vits_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #201: a `<speak>` document becomes its plain text — tag names
+    /// AND attribute values dropped — while plain text passes through
+    /// untouched (None).
+    #[test]
+    fn ssml_document_to_plain_drops_markup_and_attributes() {
+        let ssml = "<speak version=\"1.0\" xml:lang=\"en-US\" \
+                    xmlns=\"http://www.w3.org/2001/10/synthesis\">\
+                    Hello from SSML.</speak>";
+        assert_eq!(
+            ssml_document_to_plain(ssml).as_deref(),
+            Some("Hello from SSML.")
+        );
+        // Leading whitespace / upper-case tag still detected.
+        assert_eq!(
+            ssml_document_to_plain("  <SPEAK>Hi there.</SPEAK>").as_deref(),
+            Some("Hi there.")
+        );
+        // A <voice> wrapper's name attribute is not spoken either.
+        assert_eq!(
+            ssml_document_to_plain("<speak><voice name=\"x\">Spoken.</voice></speak>").as_deref(),
+            Some("Spoken.")
+        );
+        // Plain text (tts_speak) is not SSML input: untouched.
+        assert_eq!(ssml_document_to_plain("Hello from SSML."), None);
+        assert_eq!(ssml_document_to_plain("two < three"), None);
+    }
+
+    /// #201 end to end (cache-gated like the Phonon tests): the same
+    /// sentence inside a fully attributed `<speak>` element must
+    /// synthesize to roughly the plain-text audio length, not several
+    /// times longer with the attributes read out. Measured pre-fix on
+    /// this model through the C ABI: 3.75 s vs 1.35 s plain.
+    #[test]
+    fn speak_ssml_attributes_are_not_spoken() {
+        let base =
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rust-tts-wrapper/sherpaonnx"));
+        let Some(base) = base.filter(|b| b.join("coqui-en-ljspeech/model.onnx").is_file()) else {
+            eprintln!("skipping: coqui-en-ljspeech not installed locally");
+            return;
+        };
+        // modelPath pins the base dir explicitly — no dependence on
+        // TTS_MODELS_DIR, which parallel tests may borrow.
+        let creds = format!(
+            r#"{{"modelId":"coqui-en-ljspeech","modelPath":{}}}"#,
+            serde_json::Value::String(base.to_string_lossy().into_owned())
+        );
+        let engine =
+            crate::factory::create_engine("sherpaonnx", &creds).expect("sherpaonnx engine");
+        let text = "Hello from SSML.";
+        let plain = engine
+            .synth_to_wav(text, None, 1.0, 1.0, 1.0)
+            .expect("plain synth");
+        let ssml = "<speak version=\"1.0\" xml:lang=\"en-US\" \
+                    xmlns=\"http://www.w3.org/2001/10/synthesis\">\
+                    Hello from SSML.</speak>";
+        let wrapped = engine
+            .synth_to_wav(ssml, None, 1.0, 1.0, 1.0)
+            .expect("ssml synth");
+        assert!(!plain.is_empty() && !wrapped.is_empty());
+        // WAV length tracks duration at a fixed sample rate: the
+        // attributed SSML must stay within 30% of the plain text.
+        assert!(
+            wrapped.len() * 10 <= plain.len() * 13,
+            "attributed SSML must not be read aloud: plain={} ssml={}",
+            plain.len(),
+            wrapped.len()
+        );
+    }
 
     #[test]
     fn batch_count_comes_from_sherpas_progress() {

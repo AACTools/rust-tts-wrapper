@@ -80,8 +80,7 @@ const PHONON_31M_EN_FILES: &[FileSpec] = &[
 ///
 /// Gated: each row needs the Hugging Face terms accepted and a token. The
 /// digests are pinned from the upstream files (verified with approved
-/// access, 2026-12-13); `en` and `pl` are not in the account's approved
-/// list yet, so they carry no digests and report that state.
+/// access: the first 13 on 2026-12-13, `en`/`pl` on 2026-12-18, #199).
 /// One gated checkpoint: id, locale, display name, and
 /// `[file, sha256, bytes; 4]` for the four files.
 type Phonon40mRow = (
@@ -92,7 +91,7 @@ type Phonon40mRow = (
 );
 
 const PHONON_40M: &[Phonon40mRow] = &[
-    // The 13 authorized checkpoints (en and pl are not yet approved):
+    // All 15 checkpoints (digests pinned from the upstream files):
     (
         "phonon-40m-ar",
         "ar",
@@ -444,8 +443,60 @@ const PHONON_40M: &[Phonon40mRow] = &[
             ),
         ],
     ),
-    ("phonon-40m-en", "en", "English", [("", "", 0); 4]),
-    ("phonon-40m-pl", "pl", "Polish", [("", "", 0); 4]),
+    (
+        "phonon-40m-en",
+        "en",
+        "English",
+        [
+            (
+                "config.json",
+                "3e89e90b9e7ae5a74c6b4e694960c37fd2ec85906d84adfcc1440c64307aa4f1",
+                4_634,
+            ),
+            (
+                "tokenizer.json",
+                "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+                277_967,
+            ),
+            (
+                "model.q8.gguf",
+                "f6acc8f43cb296be31341b4428a6f01b6402659cd0039b624c4aea224936cf95",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "0de1098d1051686a138d068e83ff09deb5053328bc74ec9541a1fdb90bfc24da",
+                256_136,
+            ),
+        ],
+    ),
+    (
+        "phonon-40m-pl",
+        "pl",
+        "Polish",
+        [
+            (
+                "config.json",
+                "d8c948528579632a10f8906bd44d5c9db3394d52a574ef2e32f7cbdc920659e6",
+                4_241,
+            ),
+            (
+                "tokenizer.json",
+                "0def7218c0ff5cfeacacb756007e321221147fc07a984cb3b83e5607d6f8bff8",
+                278_753,
+            ),
+            (
+                "model.q8.gguf",
+                "6a074e442fd108a0c2bcb02d3b4aab6c7f7dd18bba2efa7f537a6c3d21de6e1d",
+                74_553_568,
+            ),
+            (
+                "default-voice.safetensors",
+                "a9e4d879b4b0c603526e1ab1cf7505203bf686622e63f84db2584c8ad5bab1d2",
+                256_136,
+            ),
+        ],
+    ),
 ];
 
 /// The Hugging Face token for gated downloads: `HF_TOKEN` (the
@@ -471,16 +522,16 @@ fn probe_gated(repo: &str, token: &str) -> Result<(), InstallError> {
         .call()
     {
         Ok(_) => Ok(()),
-        Err(ureq::Error::Status(401 | 403, _)) => Err(InstallError::UnsupportedUrl(
-            "gated: this token is not approved for the model (accept its terms on the \
+        Err(ureq::Error::Status(401 | 403, _)) => Err(InstallError::Gated(
+            "this token is not approved for the model (accept its terms on the \
              Hugging Face page) or the token is invalid"
                 .into(),
         )),
-        Err(ureq::Error::Status(404, _)) => Err(InstallError::UnsupportedUrl(
-            "gated: the checkpoint files were not found at the expected Hugging Face path".into(),
+        Err(ureq::Error::Status(404, _)) => Err(InstallError::Gated(
+            "the checkpoint files were not found at the expected Hugging Face path".into(),
         )),
-        Err(e) => Err(InstallError::UnsupportedUrl(format!(
-            "gated: the access probe failed ({e})"
+        Err(e) => Err(InstallError::Gated(format!(
+            "the access probe failed ({e})"
         ))),
     }
 }
@@ -571,9 +622,13 @@ fn entry_for(row: &Row) -> ModelEntry {
         // Actionable state: the user must accept the model's terms on
         // Hugging Face and provide HF_TOKEN. Never silently swap in the
         // English checkpoint. With a token present the remaining unknown
-        // (approval? pinned digests?) is resolved at install time.
+        // (approval?) is resolved at install time. A row without pinned
+        // digests cannot install for anyone, token or not, so it says
+        // so up front (#199) instead of offering a doomed download.
         Availability::Blocked {
-            reason: if gated_token().is_some() {
+            reason: if !has_sha {
+                "gated:no-digest".into()
+            } else if gated_token().is_some() {
                 "gated".into()
             } else {
                 "gated:no-token".into()
@@ -838,8 +893,8 @@ fn install_locked_with(
     // downloads. Each failure is its own actionable state.
     let token = if row.gated {
         let Some(token) = gated_token() else {
-            return Err(InstallError::UnsupportedUrl(
-                "gated: accept the model's terms on Hugging Face, then set HF_TOKEN".into(),
+            return Err(InstallError::Gated(
+                "accept the model's terms on Hugging Face, then set HF_TOKEN".into(),
             ));
         };
         probe_gated(row.repo, &token)?;
@@ -848,13 +903,15 @@ fn install_locked_with(
         None
     };
     if row.files.is_empty() || row.files.iter().any(|f| f.sha256.is_empty()) {
-        return Err(InstallError::UnsupportedUrl(if token.is_some() {
-            "gated: access looks approved, but no sha256 digest is pinned for \
-             these files yet (a maintainer with access must pin them)"
-                .into()
+        return Err(if token.is_some() {
+            InstallError::Gated(
+                "access looks approved, but no sha256 digest is pinned for \
+                 these files yet (a maintainer with access must pin them)"
+                    .into(),
+            )
         } else {
-            "no verified file list for this checkpoint".into()
-        }));
+            InstallError::UnsupportedUrl("no verified file list for this checkpoint".into())
+        });
     }
 
     let total_bytes: u64 = row.files.iter().map(|f| f.bytes).sum();
@@ -915,13 +972,10 @@ mod tests {
         for r in rows.iter().filter(|r| r.id.starts_with("phonon-40m-")) {
             assert!(r.gated, "{} gated", r.id);
             assert_eq!(r.licence, "CC-BY-NC-4.0");
-            if r.id == "phonon-40m-en" || r.id == "phonon-40m-pl" {
-                // not yet approved for this account: no pinned digests
-                assert!(r.files.is_empty(), "{} has no digest yet", r.id);
-            } else {
-                assert_eq!(r.files.len(), 4, "{}: the verified quartet", r.id);
-                assert!(r.files.iter().all(|f| f.sha256.len() == 64));
-            }
+            // Every 40m row carries its pinned quartet (#199: en/pl
+            // joined the other 13 once access allowed verifying them).
+            assert_eq!(r.files.len(), 4, "{}: the verified quartet", r.id);
+            assert!(r.files.iter().all(|f| f.sha256.len() == 64));
         }
         // Ids are distinct, and every row carries its own locale (English
         // has two checkpoints, 31m and 40m, so locales may repeat — the id
@@ -1293,13 +1347,17 @@ mod tests {
         GatedEnv { saved, _lock: lock }
     }
 
-    /// No token: the actionable "accept the terms, then set HF_TOKEN".
+    /// No token: the actionable "accept the terms, then set HF_TOKEN",
+    /// carried by the dedicated Gated variant so it reaches the caller
+    /// verbatim, without an "unsupported url layout" prefix (#200).
     #[test]
     fn gated_install_without_a_token_is_actionable() {
         let _env = gated_env();
         let err = install_locked("phonon-40m-fr", &|_, _| {}, &|| false).unwrap_err();
-        let msg = format!("{err:?}");
-        assert!(msg.contains("gated") && msg.contains("HF_TOKEN"), "{msg}");
+        assert!(matches!(err, InstallError::Gated(_)), "{err:?}");
+        let msg = format!("{err}");
+        assert!(msg.contains("HF_TOKEN"), "{msg}");
+        assert!(!msg.contains("unsupported url layout"), "{msg}");
     }
 
     /// The availability reason carries the token state.
@@ -1318,6 +1376,25 @@ mod tests {
             matches!(&with, Availability::Blocked { reason } if reason == "gated"),
             "{with:?}"
         );
+    }
+
+    /// A gated row with no pinned digests reports `gated:no-digest`
+    /// whether or not a token is present (#199): it cannot install
+    /// for anyone, so clients must not offer it as a download.
+    #[test]
+    fn gated_availability_reports_missing_digests() {
+        let _env = gated_env();
+        let mut row = row_for("phonon-40m-fr").unwrap();
+        row.files.clear();
+        let without = entry_for(&row).availability;
+        std::env::set_var("HF_TOKEN", "hf_test_token");
+        let with = entry_for(&row).availability;
+        for avail in [&without, &with] {
+            assert!(
+                matches!(avail, Availability::Blocked { reason } if reason == "gated:no-digest"),
+                "{avail:?}"
+            );
+        }
     }
 
     /// A token that is not approved (a bogus one stands in) is reported as
