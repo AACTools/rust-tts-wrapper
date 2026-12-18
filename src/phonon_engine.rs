@@ -260,7 +260,9 @@ impl PhononEngine {
 }
 
 impl TtsEngine for PhononEngine {
-    #[allow(clippy::too_many_arguments)]
+    // One cohesive live/buffered delivery state machine (#198); the
+    // two paths share the emit closure and stop discipline.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn speak(
         &self,
         text: &str,
@@ -357,7 +359,9 @@ impl TtsEngine for PhononEngine {
                     // Mirror the live path: audio generated before the
                     // failure was already handed over there, so hand
                     // over the buffered prefix here, then report.
-                    emit_audio(&all);
+                    if !all.is_empty() {
+                        emit_audio(&all);
+                    }
                     return Err(e);
                 }
                 if self.stop_requested.load(Ordering::Relaxed) {
