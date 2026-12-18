@@ -303,6 +303,19 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
         region: None,
         validated: true, // piper-lv_LV-aivars: četrdesmit divas (0 dropped)
     },
+    // Kurdish (Kurmanji, Latin): bundle shipped in voicegarden-lexicons
+    // v0.7.0's base manifest (2,507 entries, WikiPron kmr_latn broad +
+    // kaikki fill) but absent from the published crate's langs.json —
+    // provisioning reads the live manifest, so the row works today.
+    // validated=false until bake-off/ear-check (front-end activation
+    // keys on row presence; the download-offer gate stays closed).
+    LangBundle {
+        bcp47: "ku",
+        archive: Archive::Base,
+        key: "ku",
+        region: None,
+        validated: false,
+    },
     LangBundle {
         bcp47: "ml",
         archive: Archive::Base,
@@ -862,8 +875,18 @@ mod tests {
                     resolved.expect("single-language enabled model resolves"),
                     id,
                 );
-            } else {
-                assert!(resolved.is_none(), "id {id} must not resolve");
+            } else if let Some(row) = resolved {
+                // Unvalidated rows (ku, pre-bake-off) resolve for
+                // front-end activation by presence, but must neither
+                // count as validated fleet nor pass the download gate.
+                assert!(
+                    !row.validated,
+                    "id {id} resolved to a validated row outside the fleet"
+                );
+                assert!(
+                    !g2p_enabled_for(&info),
+                    "id {id}: unvalidated row passed the download gate"
+                );
             }
         }
         // the validated-locale fleets (batch-1 flips added
@@ -990,6 +1013,7 @@ mod tests {
                                 | "ko"
                                 | "lb"
                                 | "lv"
+                                | "ku"
                                 | "ml"
                                 | "ne"
                                 | "sq"
