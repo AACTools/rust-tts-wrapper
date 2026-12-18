@@ -200,7 +200,7 @@ sherpa-onnx = { version = "=2.0.1", optional = true }
 # Deterministic either way: without api-22 the policy is never set, but
 # any future feature unification (e.g. floravox-core's api-27) would
 # flip it on silently -- so we opt in and pin.
-ort = { version = "=2.0.0-rc.14", optional = true, default-features = false, features = ["std", "download-binaries", "ndarray", "tls-native", "api-22"] }
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "ndarray", "tls-native", "api-22"] }
 # Phonon TTS runtime (#175): pure Rust on the xn tensor runtime. `hf`
 # is the Hugging Face JSON tokenizer the checkpoints ship; no `hub`
 # (the model is a user-supplied local folder).
@@ -213,10 +213,13 @@ sherpa-onnx-models = { version = "1.5", optional = true }
 # with measured word timings. Default features (onnx, misaki, uroman)
 # are intentional: misaki is the only TokenPhonemizer available at this
 # dependency set, uroman powers the CharFrontend for MMS voices.
-floravox-core = { version = "=0.8.8", optional = true }
+floravox-core = { version = "=0.8.14", optional = true }
 # Exact pin: MisakiG2p implements a floravox-core trait — a drifted
 # patch pair breaks the build (same reasoning as sherpa-onnx-sys above).
-floravox-g2p = { version = "=0.8.8", optional = true, default-features = false }
+# 0.8.14 re-syncs floravox-g2p's vendored langs.json with the
+# lexicons repo main (103 bundle tags resolving again — see
+# voicegarden-lexicons#17).
+floravox-g2p = { version = "=0.8.14", optional = true, default-features = false }
 # default features deliberately ON (misaki): floravox-g2p's lib.rs
 # declares `pub mod misaki;` UNGATED while misaki-rs is optional, so
 # a default-features=false build cannot compile. This alias only ever
