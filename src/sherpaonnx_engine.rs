@@ -906,7 +906,8 @@ impl SherpaOnnxEngine {
         #[cfg(not(feature = "sherpa-g2p"))]
         let mms_digit_words: Option<String> = None;
         // codepoints replace the text argument (crate contract); the
-        // ORIGINAL text stays bound for both EstimatePlan::build sites
+        // (possibly SSML-stripped, #201) text stays bound for both
+        // EstimatePlan::build sites, so estimates match what is spoken
         let tts_text = if phoneme_codepoints.is_some() {
             ""
         } else {

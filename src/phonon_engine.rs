@@ -340,13 +340,33 @@ impl TtsEngine for PhononEngine {
                 // No native timings (the word-align middleware can
                 // make these real).
                 let mut all: Vec<f32> = Vec::new();
+                let mut gen_err: Option<TtsError> = None;
                 for chunk in stream {
                     if self.stop_requested.load(Ordering::Relaxed) {
                         break; // dropping the stream ends generation
                     }
-                    let samples =
-                        chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
-                    all.extend_from_slice(&samples);
+                    match chunk {
+                        Ok(samples) => all.extend_from_slice(&samples),
+                        Err(e) => {
+                            gen_err = Some(TtsError(format!("phonon: synthesis failed: {e}")));
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = gen_err {
+                    // Mirror the live path: audio generated before the
+                    // failure was already handed over there, so hand
+                    // over the buffered prefix here, then report.
+                    emit_audio(&all);
+                    return Err(e);
+                }
+                if self.stop_requested.load(Ordering::Relaxed) {
+                    // Stopped during generation: the buffered audio
+                    // was never emitted, so drop it — unlike the live
+                    // path there is nothing already-heard to honour,
+                    // and playing a stopped utterance back would
+                    // defeat the stop action (#198 loop review).
+                    return Ok(());
                 }
                 #[allow(clippy::cast_precision_loss)]
                 let total_secs = all.len() as f32 / PHONON_SAMPLE_RATE as f32;
@@ -363,11 +383,20 @@ impl TtsEngine for PhononEngine {
                         &planned,
                         total,
                         &mut |e| {
+                            // A stop pressed during delivery (e.g. from
+                            // inside a blocking playback callback) halts
+                            // further events, like the live path.
+                            if self.stop_requested.load(Ordering::Relaxed) {
+                                return;
+                            }
                             if let Some(cb) = on_boundary.as_deref_mut() {
                                 cb(&e.word, e.start_s, e.end_s, e.char_offset, e.char_len, true);
                             }
                         },
                         &mut |from, to| {
+                            if self.stop_requested.load(Ordering::Relaxed) {
+                                return;
+                            }
                             let from = usize::try_from(from).unwrap_or(usize::MAX);
                             let to = usize::try_from(to).unwrap_or(usize::MAX);
                             emit_audio(&all[from..to]);
