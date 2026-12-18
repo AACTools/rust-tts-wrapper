@@ -316,56 +316,18 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
         region: None,
         validated: false,
     },
-    // Registry-audit batch (2026-12-18): every remaining
-    // single-language vits-family locale with a live base-manifest
-    // bundle but no row. All validated=false pending bake-off/
-    // ear-check. Deliberately NOT rowed: hr (coqui-hr multi-char
-    // <BOS> tokens panic the codepoints conversion — see
-    // sherpa_catalog), vi (grapheme voice, no lexicon applies),
-    // zh/yue (character-based voices; bundle applicability
-    // unverified per-model).
-    LangBundle {
-        bcp47: "bg",
-        archive: Archive::Base,
-        key: "bg",
-        region: None,
-        validated: false,
-    },
-    LangBundle {
-        bcp47: "et",
-        archive: Archive::Base,
-        key: "et",
-        region: None,
-        validated: false,
-    },
-    LangBundle {
-        bcp47: "ga",
-        archive: Archive::Base,
-        key: "ga",
-        region: None,
-        validated: false,
-    },
-    LangBundle {
-        bcp47: "gu",
-        archive: Archive::Base,
-        key: "gu",
-        region: None,
-        validated: false,
-    },
-    LangBundle {
-        bcp47: "lt",
-        archive: Archive::Base,
-        key: "lt",
-        region: None,
-        validated: false,
-    },
-    LangBundle {
-        bcp47: "mt",
-        archive: Archive::Base,
-        key: "mt",
-        region: None,
-        validated: false,
-    },
+    // Registry-audit batch (2026-12-18), narrowed by loop review:
+    // tn (mimic3-tn_ZA) rowed alongside ku — a plausible phoneme
+    // voice. The audit also found live bundles for bg/et/ga/gu/lt/mt,
+    // but those voices are probe-confirmed GRAPHEME voices
+    // (character-token vocabularies read text natively; see the
+    // wave-3 comment above + docs/engines.md) — rowing them would
+    // activate the codepoints path and drop words on voices that
+    // already speak. They stay rowless pending per-voice shape
+    // probes. Also deliberately NOT rowed: hr (multi-char <BOS>
+    // tokens panic the codepoints conversion — see sherpa_catalog),
+    // vi (grapheme voice), zh/yue (character voices; a zh row would
+    // hijack zh-* character voices with no per-voice probe).
     LangBundle {
         bcp47: "tn",
         archive: Archive::Base,
@@ -1093,12 +1055,6 @@ mod tests {
                                 | "lb"
                                 | "lv"
                                 | "ku"
-                                | "bg"
-                                | "et"
-                                | "ga"
-                                | "gu"
-                                | "lt"
-                                | "mt"
                                 | "tn"
                                 | "ml"
                                 | "ne"

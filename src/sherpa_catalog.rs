@@ -447,10 +447,10 @@ mod tests {
             if *value == "blocked:g2p-unavailable" {
                 continue;
             }
-            // no-bundle: after the registry-audit batch every
-            // single-language vits locale has published data (tn was
-            // the last holder) — the value stays in the vocabulary
-            // for future locales but is currently unreachable
+            // no-bundle: emitted only for deliberately-unlisted
+            // locales (hr/vi class, classification rule above) —
+            // no registry fixture reaches it today (those rows
+            // short-circuit on earlier checks), so exempt with cause
             if *value == "blocked:no-bundle" {
                 continue;
             }
