@@ -18,6 +18,7 @@ or introduced) or a release flips values wholesale (wave releases do).
 |---|---|---|
 | 1 | through 1.13.x | initial enrichment (`g2p_enabled`, `readiness`) |
 | 2 | 1.14.0 | wave-3 locale flips: 78 models across 11 locales moved `blocked:bundle-not-validated` → `needs_bundle` |
+| 3 | (unreleased) | registry-audit batch: ku/bg/tn published bundles recognized — their models moved `blocked:no-bundle` → `blocked:bundle-not-validated` |
 
 Consumers should treat an unknown `catalogVersion` as "re-audit your
 readiness switch"; values below document every state exhaustively.
@@ -44,7 +45,7 @@ readiness switch"; values below document every state exhaustively.
 | `blocked:g2p-unavailable` | the data is validated but THIS build lacks the `sherpa-g2p` feature | a rebuild fixes it, not new data |
 | `blocked:no-language` | registry row carries no language | nothing (registry bug) |
 | `blocked:bundle-not-validated` | a VoiceGarden bundle exists for the locale but no validated allowlist row | show as "coming"; probe campaigns flip these (see #92's waves) |
-| `blocked:no-bundle` | no phonetic data exists for the locale anywhere | long-term blocked (ku/tn class) |
+| `blocked:no-bundle` | no phonetic data exists for the locale anywhere | long-term blocked (hr/vi class: bundles published but deliberately unusable by this front-end) |
 
 ## Release discipline for catalog flips
 

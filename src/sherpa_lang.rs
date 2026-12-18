@@ -303,6 +303,38 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
         region: None,
         validated: true, // piper-lv_LV-aivars: četrdesmit divas (0 dropped)
     },
+    // Kurdish (Kurmanji, Latin): bundle shipped in voicegarden-lexicons
+    // v0.7.0's base manifest (2,507 entries, WikiPron kmr_latn broad +
+    // kaikki fill) but absent from the published crate's langs.json —
+    // provisioning reads the live manifest, so the row works today.
+    // validated=false until bake-off/ear-check (front-end activation
+    // keys on row presence; the download-offer gate stays closed).
+    LangBundle {
+        bcp47: "ku",
+        archive: Archive::Base,
+        key: "ku",
+        region: None,
+        validated: false,
+    },
+    // Registry-audit batch (2026-12-18), narrowed by loop review:
+    // tn (mimic3-tn_ZA) rowed alongside ku — a plausible phoneme
+    // voice. The audit also found live bundles for bg/et/ga/gu/lt/mt,
+    // but those voices are probe-confirmed GRAPHEME voices
+    // (character-token vocabularies read text natively; see the
+    // wave-3 comment above + docs/engines.md) — rowing them would
+    // activate the codepoints path and drop words on voices that
+    // already speak. They stay rowless pending per-voice shape
+    // probes. Also deliberately NOT rowed: hr (multi-char <BOS>
+    // tokens panic the codepoints conversion — see sherpa_catalog),
+    // vi (grapheme voice), zh/yue (character voices; a zh row would
+    // hijack zh-* character voices with no per-voice probe).
+    LangBundle {
+        bcp47: "tn",
+        archive: Archive::Base,
+        key: "tn",
+        region: None,
+        validated: false,
+    },
     LangBundle {
         bcp47: "ml",
         archive: Archive::Base,
@@ -506,9 +538,10 @@ pub fn default_bundle_for_model(model: &SherpaModelInfo) -> Option<&'static Lang
 /// The index of the default row for `model` in `rows` — the shared
 /// resolution shared by [`default_bundle_for_model`] and the
 /// [`g2p_enabled_with`] seam (tests pin the `validated` half with
-/// synthetic rows: the shipped unvalidated row is never a default, so
-/// the live table cannot exercise it). Returns an index so callers
-/// can bridge lifetimes however they need.
+/// synthetic rows; the ku row is the shipped unvalidated DEFAULT —
+/// sole row for its locale — so the live table can exercise it, see
+/// `ku_row_resolves_unvalidated`). Returns an index so callers can
+/// bridge lifetimes however they need.
 fn default_row_in(rows: &[LangBundle], model: &SherpaModelInfo) -> Option<usize> {
     if crate::sherpaonnx_engine::is_bilingual_en_compound(&model.id.to_ascii_lowercase()) {
         return None;
@@ -561,11 +594,11 @@ pub fn g2p_enabled_for(model: &SherpaModelInfo) -> bool {
 }
 
 /// [`g2p_enabled_for`] against an explicit allowlist — the seam that
-/// pins the `validated` half of the gate: the shipped table can never
-/// return an unvalidated DEFAULT row (its only unvalidated row is the
-/// base `de` alternative), so a synthetic unvalidated default is the
-/// only way to test that download enablement stays off until a
-/// language passes validation.
+/// pins the `validated` half of the gate. (The shipped table's ku row
+/// is an unvalidated default, exercised live by
+/// `ku_row_resolves_unvalidated`; the synthetic rows here pin the
+/// ordering half: a validated row behind an unvalidated default must
+/// not enable downloads.)
 #[must_use]
 pub fn g2p_enabled_with(rows: &[LangBundle], model: &SherpaModelInfo) -> bool {
     validated_bundle_in(rows, model).is_some()
@@ -627,6 +660,25 @@ mod tests {
         }
     }
 
+    /// Positive pin for the ku row: it resolves as the default for
+    /// ku models (front-end activation) with the exact Base/"ku"
+    /// pairing, stays unvalidated, and does NOT pass the download
+    /// gate. Deleting or typo'ing the row fails here.
+    #[test]
+    fn ku_row_resolves_unvalidated() {
+        let info = model("piper-ku_TR-berfin_renas-medium", "ku", "TR");
+        let row = default_bundle_for_model(&info).expect("ku resolves to its bundle row");
+        assert_eq!(row.bcp47, "ku");
+        assert_eq!(row.key, "ku");
+        assert!(matches!(row.archive, Archive::Base));
+        assert!(row.region.is_none());
+        assert!(!row.validated, "ku is pre-bake-off: validated stays false");
+        assert!(
+            !g2p_enabled_for(&info),
+            "unvalidated ku must not pass the download gate"
+        );
+    }
+
     #[test]
     fn download_enablement_gates_on_validation() {
         let m = model("piper-de_DE-thorsten-medium", "de", "DE");
@@ -658,9 +710,10 @@ mod tests {
         assert!(!g2p_enabled_for(&model("melo-zh_en-melo-tts", "zh", "CN")));
 
         // the seam: a synthetic UNVALIDATED default row must disable —
-        // the shipped table can never exercise this (its only
-        // unvalidated row is never a default), and it is exactly the
-        // state a NEW language ships in
+        // the shipped ku row exercises the live version of this state
+        // (ku_row_resolves_unvalidated); this synthetic pins the
+        // ordering half (a validated row BEHIND an unvalidated
+        // default must not enable downloads)
         let unvalidated = [LangBundle {
             bcp47: "de",
             archive: Archive::Expanded,
@@ -811,8 +864,9 @@ mod tests {
         // Croatian stays out (multi-char <BOS> tokens, #108)
         let m = model("coqui-hr-cv", "hr", "HR");
         assert!(default_bundle_for_model(&m).is_none());
-        // a locale with no bundle anywhere
-        let m = model("some-tn_BW-voice", "tn", "BW");
+        // a locale with no bundle anywhere (fake code: every real
+        // single-language vits locale in the registry has data now)
+        let m = model("some-zz_ZZ-voice", "zz", "ZZ");
         assert!(default_bundle_for_model(&m).is_none());
     }
 
@@ -862,8 +916,18 @@ mod tests {
                     resolved.expect("single-language enabled model resolves"),
                     id,
                 );
-            } else {
-                assert!(resolved.is_none(), "id {id} must not resolve");
+            } else if let Some(row) = resolved {
+                // Unvalidated rows (ku, pre-bake-off) resolve for
+                // front-end activation by presence, but must neither
+                // count as validated fleet nor pass the download gate.
+                assert!(
+                    !row.validated,
+                    "id {id} resolved to a validated row outside the fleet"
+                );
+                assert!(
+                    !g2p_enabled_for(&info),
+                    "id {id}: unvalidated row passed the download gate"
+                );
             }
         }
         // the validated-locale fleets (batch-1 flips added
@@ -990,6 +1054,8 @@ mod tests {
                                 | "ko"
                                 | "lb"
                                 | "lv"
+                                | "ku"
+                                | "tn"
                                 | "ml"
                                 | "ne"
                                 | "sq"

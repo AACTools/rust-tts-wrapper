@@ -13,9 +13,11 @@
  * flips values wholesale — consumers pin switches and tests against
  * it. History: 1 = pre-wave-3 (through 1.13.x); 2 = wave-3 flips
  * (1.14.0, 78 models `blocked:bundle-not-validated` →
- * `needs_bundle`).
+ * `needs_bundle`); 3 = registry-audit batch: ku/bg/tn published
+ * bundles join the set (their voices report
+ * `blocked:bundle-not-validated` instead of `blocked:no-bundle`).
  */
-#define CATALOG_VERSION 2
+#define CATALOG_VERSION 3
 
 /**
  * Opaque engine context returned by [`tts_create`] and consumed by
