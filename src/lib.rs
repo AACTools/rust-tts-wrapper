@@ -1933,7 +1933,9 @@ fn install_error_detail(engine: &str, e: &crate::local_models::InstallError) -> 
             // re-attempts only the failed part (#106)
             TtsErrorCode::NetworkError
         }
-        IE::InsufficientDisk(..) | IE::UnsupportedUrl(_) => TtsErrorCode::InvalidConfiguration,
+        IE::InsufficientDisk(..) | IE::UnsupportedUrl(_) | IE::Gated(_) => {
+            TtsErrorCode::InvalidConfiguration
+        }
         IE::InstallInProgress | IE::Cancelled | IE::Io(..) | IE::InUse(_) => {
             TtsErrorCode::EngineFailure
         }

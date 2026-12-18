@@ -304,6 +304,11 @@ pub enum InstallError {
     CorruptArchive(String),
     /// url layout this build cannot install from
     UnsupportedUrl(String),
+    /// a gated (terms-gated) checkpoint refused the install: no token,
+    /// token not approved, or no pinned digests. The payload is the
+    /// user-actionable message itself and displays verbatim — hosts
+    /// pass it straight to the user (#200).
+    Gated(String),
     /// the cancelled callback fired
     Cancelled,
     /// filesystem failure (extraction, swap, manifest): (context, io error)
@@ -334,6 +339,7 @@ impl std::fmt::Display for InstallError {
             Self::Network(m) => write!(f, "network: {m}"),
             Self::CorruptArchive(m) => write!(f, "corrupt archive: {m}"),
             Self::UnsupportedUrl(u) => write!(f, "unsupported url layout: {u}"),
+            Self::Gated(m) => write!(f, "{m}"),
             Self::Cancelled => write!(f, "cancelled"),
             Self::Io(ctx, e) => write!(f, "{ctx}: {e}"),
             Self::InUse(m) => write!(f, "model in use: {m}"),
@@ -2010,4 +2016,16 @@ fn omnivoice_catalogue_and_install_shape() {
     ));
     // an unknown id never resolves
     assert!(source.entry("zzz").is_none());
+}
+
+/// #200: a gated refusal displays its (user-actionable) message
+/// verbatim — no "unsupported url layout" prefix.
+#[test]
+fn gated_error_displays_verbatim() {
+    let err =
+        InstallError::Gated("accept the model's terms on Hugging Face, then set HF_TOKEN".into());
+    assert_eq!(
+        format!("{err}"),
+        "accept the model's terms on Hugging Face, then set HF_TOKEN"
+    );
 }
