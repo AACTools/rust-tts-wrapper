@@ -1880,10 +1880,11 @@ pub extern "C" fn tts_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bo
             let info = sherpa_registry_info(model);
             // Row presence, not validation (#206): published-but-
             // unvalidated bundles (ku/tn) provision on request so
-            // installers can offer those voices with an unverified
-            // label; the catalogue's g2pEnabled/readiness keep the
-            // validated distinction visible.
-            let Some(bundle) = crate::sherpa_lang::default_bundle_for_model(&info) else {
+            // external provisioners can offer those voices with an
+            // unverified label; the catalogue's g2pEnabled/readiness
+            // keep the validated distinction visible, and the model
+            // installer applies the same row-presence rule.
+            let Some(bundle) = crate::sherpa_lang::provisionable_bundle_for_model(&info) else {
                 eprintln!("sherpa-g2p: no G2P bundle row for model '{id}' — cannot provision");
                 set_error_detail(ErrorDetail::new(
                     TtsErrorCode::ModelNotFound,
