@@ -26,7 +26,7 @@
 //! works for any language where the gruut inventory ⊆ model inventory
 //! (or decomposes into it).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -177,6 +177,97 @@ impl PhonemeMap {
 /// Returns an error if the file is unreadable or contains invalid UTF-8.
 pub fn read_tokens_txt_public(path: &Path) -> Result<HashSet<String>, LexiconGenError> {
     read_tokens_txt(path)
+}
+
+/// Derive a missing `tokens.txt` from a Piper voice's `.onnx.json`
+/// config (`phoneme_id_map`: symbol → `[id]`).
+///
+/// Raw Piper downloads (VoiceGarden-SAPI provisions some voices this
+/// way) ship `X.onnx` + `X.onnx.json` with no `tokens.txt`; the
+/// sherpa-onnx archives generate one from the same map. Inverting it
+/// (sorted by id, `symbol id` per line) reproduces those files —
+/// verified entry-for-entry against
+/// `vits-piper-ku_TR-berfin_renas-medium` (161/161, including the
+/// space symbol at id 3 whose line is `"  3"`).
+///
+/// No-op (`Ok(false)`) when `tokens.txt` exists, when no usable
+/// `.onnx.json` sits beside an `.onnx`, or when the map is implausibly
+/// small. Writes atomically (temp sibling + rename, the lexicon
+/// generation pattern). Returns `Ok(true)` when a file was written.
+///
+/// # Errors
+/// Returns an error when a candidate config exists but cannot be
+/// read/parsed or the write fails.
+pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
+    // Unique temp names across threads/processes (lexicon pattern).
+    static GEN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dest = model_dir.join("tokens.txt");
+    if dest.exists() {
+        return Ok(false);
+    }
+    // Prefer a config whose .onnx sits beside it; else any .onnx.json.
+    let mut with_model: Vec<PathBuf> = Vec::new();
+    let mut any: Vec<PathBuf> = Vec::new();
+    let rd = std::fs::read_dir(model_dir)
+        .map_err(|e| LexiconGenError(format!("reading {}: {e}", model_dir.display())))?;
+    for entry in rd.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".onnx.json") {
+            continue;
+        }
+        let stem = &name[..name.len() - ".onnx.json".len()];
+        let onnx = model_dir.join(format!("{stem}.onnx"));
+        if onnx.is_file() {
+            with_model.push(entry.path());
+        }
+        any.push(entry.path());
+    }
+    with_model.sort();
+    any.sort();
+    let Some(cfg_path) = with_model.first().or_else(|| any.first()) else {
+        return Ok(false);
+    };
+    let text = std::fs::read_to_string(cfg_path)
+        .map_err(|e| LexiconGenError(format!("reading {}: {e}", cfg_path.display())))?;
+    let json: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| LexiconGenError(format!("parsing {}: {e}", cfg_path.display())))?;
+    let Some(map) = json.get("phoneme_id_map").and_then(|v| v.as_object()) else {
+        return Ok(false);
+    };
+    let mut by_id: BTreeMap<i64, String> = BTreeMap::new();
+    for (symbol, ids) in map {
+        let Some(id) = ids
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(serde_json::Value::as_i64)
+        else {
+            continue;
+        };
+        if symbol.is_empty() || id < 0 {
+            continue;
+        }
+        by_id.entry(id).or_insert_with(|| symbol.clone());
+    }
+    // Real Piper inventories are 100+ symbols; refuse junk maps the
+    // way the MMS tokens fetch refuses implausible files.
+    if by_id.len() < 10 {
+        return Ok(false);
+    }
+    let mut out = String::new();
+    for (id, symbol) in &by_id {
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "{symbol} {id}");
+    }
+    // Atomic write: unique temp sibling + rename (lexicon pattern).
+    let n = GEN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = model_dir.join(format!("tokens.txt.{}.{n}.tmp", std::process::id()));
+    let write_res = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, &dest));
+    if let Err(e) = write_res {
+        std::fs::remove_file(&tmp).ok();
+        return Err(LexiconGenError(format!("writing {}: {e}", dest.display())));
+    }
+    Ok(true)
 }
 
 // ──────────────────────────────────────────────────────────────────
@@ -1222,6 +1313,55 @@ mod tests {
                 .any(|e| e.file_name().to_string_lossy().ends_with(".tmp")),
             "a .tmp file survived generation"
         );
+    }
+
+    /// Raw Piper layout (X.onnx + X.onnx.json, no tokens.txt): derive
+    /// the token table from phoneme_id_map — sherpa-onnx's own
+    /// archives generate exactly this file (ku_TR fixture shape,
+    /// including the space symbol whose line is `"  3"`).
+    #[test]
+    fn ensure_tokens_txt_derives_from_piper_onnx_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("voice.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("voice.onnx.json"),
+            r#"{"phoneme_id_map": {
+                "_": [0], "^": [1], "$": [2], " ": [3], "!": [4],
+                "'": [5], "(": [6], ")": [7], ",": [8], "-": [9],
+                ".": [10], ":": [11], ";": [12], "?": [13], "a": [14]
+            }}"#,
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        let lines: Vec<&str> = tokens.lines().collect();
+        assert_eq!(lines.len(), 15, "{tokens}");
+        assert_eq!(lines[0], "_ 0");
+        assert_eq!(lines[3], "  3", "space symbol line");
+        assert_eq!(lines[14], "a 14");
+        // Idempotent: existing file is left alone.
+        assert!(!ensure_tokens_txt(dir.path()).expect("noop"));
+    }
+
+    #[test]
+    fn ensure_tokens_txt_noop_cases() {
+        // No .onnx.json at all → nothing derived, no file.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("voice.onnx"), b"fake").unwrap();
+        assert!(!ensure_tokens_txt(dir.path()).expect("none"));
+        assert!(!dir.path().join("tokens.txt").exists());
+        // Implausibly small map → refused.
+        std::fs::write(
+            dir.path().join("voice.onnx.json"),
+            r#"{"phoneme_id_map": {"a": [0], "b": [1]}}"#,
+        )
+        .unwrap();
+        assert!(!ensure_tokens_txt(dir.path()).expect("refused"));
+        assert!(!dir.path().join("tokens.txt").exists());
+        // Config without phoneme_id_map → nothing.
+        std::fs::write(dir.path().join("voice.onnx.json"), r#"{"audio": {}}"#).unwrap();
+        assert!(!ensure_tokens_txt(dir.path()).expect("no map"));
+        assert!(!dir.path().join("tokens.txt").exists());
     }
 
     #[test]

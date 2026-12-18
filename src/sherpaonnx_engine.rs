@@ -660,6 +660,21 @@ impl SherpaOnnxEngine {
         // directory (mirrors VoiceGarden's ResolveModelScanDir).
         let model_dir = resolve_model_scan_dir(&model_dir);
 
+        // Raw Piper downloads (X.onnx + X.onnx.json, no tokens.txt —
+        // e.g. VoiceGarden-SAPI-provisioned voices) cannot load at
+        // all: sherpa-onnx requires the token table. Derive it from
+        // the config's phoneme_id_map when missing (the same file
+        // sherpa-onnx's own archives ship); this also unblocks the
+        // lexicon generation below, which reads tokens.txt.
+        match crate::sherpa_lexicon::ensure_tokens_txt(&model_dir) {
+            Ok(true) => eprintln!(
+                "sherpa: derived tokens.txt for '{}' from its .onnx.json phoneme_id_map",
+                self.loaded_model_id
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!("sherpa: tokens.txt derivation failed: {e}"),
+        }
+
         // sherpa-onnx 2.x: espeak-orphaned models (piper, matcha-en,
         // kokoro-en, kitten) need a lexicon. Cheap checks first (family
         // gate, then whether a lexicon already exists — discovery
