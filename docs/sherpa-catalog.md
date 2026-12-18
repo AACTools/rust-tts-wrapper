@@ -44,7 +44,7 @@ readiness switch"; values below document every state exhaustively.
 | `blocked:g2p-unavailable` | the data is validated but THIS build lacks the `sherpa-g2p` feature | a rebuild fixes it, not new data |
 | `blocked:no-language` | registry row carries no language | nothing (registry bug) |
 | `blocked:bundle-not-validated` | a VoiceGarden bundle exists for the locale but no validated allowlist row | show as "coming"; probe campaigns flip these (see #92's waves) |
-| `blocked:no-bundle` | no phonetic data exists for the locale anywhere | long-term blocked (ku/tn class) |
+| `blocked:no-bundle` | no phonetic data exists for the locale anywhere | long-term blocked (tn class; ku left this state when its bundle published unvalidated) |
 
 ## Release discipline for catalog flips
 

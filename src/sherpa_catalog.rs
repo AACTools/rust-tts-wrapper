@@ -43,7 +43,10 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
     // fa ar hi tr fi el ro id ur bn sw out (validated allowlist rows
     // answer first).
     "et", "ga", "gu", "lt", "mt", "yue", "zh",
-    // expanded-only, still unvalidated (no voices: he/ta)
+    // ku/bg/tn: published in v0.7.0's base manifest with
+    // (unvalidated) allowlist rows — listed so their voices report
+    // blocked:bundle-not-validated, not blocked:no-bundle.
+    "ku", "bg", "tn", // expanded-only, still unvalidated (no voices: he/ta)
     "he", "ta",
 ];
 
@@ -53,8 +56,10 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
 /// flips values wholesale — consumers pin switches and tests against
 /// it. History: 1 = pre-wave-3 (through 1.13.x); 2 = wave-3 flips
 /// (1.14.0, 78 models `blocked:bundle-not-validated` →
-/// `needs_bundle`).
-pub const CATALOG_VERSION: u32 = 2;
+/// `needs_bundle`); 3 = registry-audit batch: ku/bg/tn published
+/// bundles join the set (their voices report
+/// `blocked:bundle-not-validated` instead of `blocked:no-bundle`).
+pub const CATALOG_VERSION: u32 = 3;
 
 /// Compute the readiness value for one registry model.
 ///
@@ -303,10 +308,11 @@ mod tests {
             "blocked:g2p-unavailable"
         );
 
-        // no bundle for the locale at all (Tswana: no data anywhere —
-        // Hungarian flipped in batch-2)
+        // no bundle for the locale at all (every single-language
+        // vits locale in the registry has published data now — tn
+        // left this class in the audit batch; pin with a fake locale)
         assert_eq!(
-            readiness_for(&model("some-tn_BW-x", "vits", "tn"), true, false),
+            readiness_for(&model("some-zz_ZZ-x", "vits", "zz"), true, false),
             "blocked:no-bundle"
         );
 
@@ -441,6 +447,13 @@ mod tests {
             if *value == "blocked:g2p-unavailable" {
                 continue;
             }
+            // no-bundle: after the registry-audit batch every
+            // single-language vits locale has published data (tn was
+            // the last holder) — the value stays in the vocabulary
+            // for future locales but is currently unreachable
+            if *value == "blocked:no-bundle" {
+                continue;
+            }
             assert!(
                 seen.contains(&(*value).to_string()),
                 "{value} not reachable"
@@ -489,17 +502,16 @@ mod tests {
                 "expanded-manifest locale {l} missing"
             );
         }
-        for l in ["et", "ga", "lt", "mt", "yue"] {
+        for l in ["et", "ga", "lt", "mt", "yue", "ku", "bg", "tn"] {
             assert!(
                 PUBLISHED_BUNDLE_LOCALES.contains(&l),
                 "base-manifest locale {l} missing"
             );
         }
-        // and a locale in NEITHER manifest stays no-bundle (Tswana:
-        // no data anywhere — ku/tn are the two, per the voicegarden
-        // coverage audit)
-        assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"tn"));
-        assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"ku"));
+        // and a locale in NEITHER manifest stays no-bundle (every
+        // single-language vits locale in the registry now has a
+        // published bundle — pin the negative space mechanically)
+        assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"zz"));
         // flipped locales answer through the allowlist now
         assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"is"));
         assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"hu"));
