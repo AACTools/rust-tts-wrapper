@@ -190,10 +190,10 @@ serde_json = "1"  # non-optional: factory parse_credentials needs it (#58)
 # sys 1.13.5 doesn't even compile, and a newer crate references C-API
 # symbols an older prebuilt lib lacks → LNK2019). Bump both together.
 sherpa-onnx = { version = "=2.0.1", optional = true }
-# rc.14: Session::builder(&Environment) — pocket passes a stored env.
+# rc.15: Session::builder(&Environment) — pocket passes a stored env.
 # Exact pin: prerelease-caret floats within 2.0.0-rc.*, and rc releases
 # have twice changed the builder signature; re-verify on bumps.
-# api-22: opts INTO the EpSelectionPolicy API surface. ort rc.14+'s
+# api-22: opts INTO the EpSelectionPolicy API surface. ort rc.15's
 # SessionBuilder sets EpSelectionPolicy=MaxEfficiency under api-22+,
 # which on macOS delegates into CoreML/BNNS and crashes (floravox#17).
 # Pocket sessions therefore pin PreferCPU explicitly (pocket/model.rs).
