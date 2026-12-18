@@ -1823,10 +1823,14 @@ pub extern "C" fn tts_get_sherpa_models_json() -> *mut c_char {
 /// true when the bundle is present in the cache afterwards.
 ///
 /// Requires the `sherpa-g2p` feature (false with an EngineNotAvailable
-/// detail otherwise) and a model whose language has a validated
-/// allowlist row (false with a ModelNotFound detail otherwise). The
-/// cache honors `VOICEGARDEN_LEXICON_DIR`; a cache miss downloads
-/// 13–19 MB and verifies the manifest sha256.
+/// detail otherwise) and a model whose language has an allowlist row
+/// — validated or published-but-unvalidated (false with a
+/// ModelNotFound detail, plus a log line, otherwise). Unvalidated
+/// rows provision on request (#206): the caller decides how to label
+/// the voice; the download-offer gate (`g2pEnabled` in the catalogue)
+/// stays validation-based. The cache honors
+/// `VOICEGARDEN_LEXICON_DIR`; a cache miss downloads the bundle and
+/// verifies the manifest sha256.
 #[no_mangle]
 pub extern "C" fn tts_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1874,12 +1878,18 @@ pub extern "C" fn tts_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bo
                 return false;
             };
             let info = sherpa_registry_info(model);
-            let Some(bundle) = crate::sherpa_lang::validated_bundle_for_model(&info) else {
+            // Row presence, not validation (#206): published-but-
+            // unvalidated bundles (ku/tn) provision on request so
+            // installers can offer those voices with an unverified
+            // label; the catalogue's g2pEnabled/readiness keep the
+            // validated distinction visible.
+            let Some(bundle) = crate::sherpa_lang::default_bundle_for_model(&info) else {
+                eprintln!("sherpa-g2p: no G2P bundle row for model '{id}' — cannot provision");
                 set_error_detail(ErrorDetail::new(
                     TtsErrorCode::ModelNotFound,
                     Some("sherpa-g2p"),
                     None,
-                    "no validated G2P bundle for this model's language",
+                    "no G2P bundle for this model's language",
                 ));
                 return false;
             };
@@ -1887,9 +1897,14 @@ pub extern "C" fn tts_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bo
                 Ok(dir) => {
                     // visible confirmation for installer logs
                     eprintln!(
-                        "sherpa: G2P bundle '{}' provisioned at {}",
+                        "sherpa: G2P bundle '{}' provisioned at {}{}",
                         bundle.key,
-                        dir.display()
+                        dir.display(),
+                        if bundle.validated {
+                            ""
+                        } else {
+                            " (unvalidated locale)"
+                        }
                     );
                     true
                 }

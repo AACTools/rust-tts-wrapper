@@ -184,13 +184,13 @@ fn provision_reports_errors_for_ineligible_models() {
     assert_eq!(code, 5, "ModelNotFound: {detail}");
     assert!(detail.contains("not found"), "{detail}");
 
-    // et model: bundle exists (base manifest) but the locale is not
-    // validated — pl flipped with batch-1, so et carries the
-    // published-but-unvalidated case now
+    // et model: bundle exists in the base manifest but the locale
+    // has NO allowlist row (probe-confirmed grapheme voice) — still
+    // refused, now with the row-based message (#206)
     assert!(!tts_provision_sherpa_g2p_bundle(c"coqui-et-cv".as_ptr()));
     let (code, detail) = last_detail();
     assert_eq!(code, 5, "{detail}");
-    assert!(detail.contains("no validated G2P bundle"), "{detail}");
+    assert!(detail.contains("no G2P bundle"), "{detail}");
 
     // null pointer → InvalidConfiguration (2), no crash
     assert!(!tts_provision_sherpa_g2p_bundle(std::ptr::null()));
@@ -253,6 +253,21 @@ fn provision_fetches_the_german_bundle() {
     use rust_tts_wrapper::tts_provision_sherpa_g2p_bundle;
     assert!(tts_provision_sherpa_g2p_bundle(
         c"piper-de_DE-thorsten-medium".as_ptr()
+    ));
+}
+
+/// #206: published-but-unvalidated bundles (ku/tn allowlist rows)
+/// provision on request — the caller labels the voice unverified.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+#[test]
+#[ignore = "live: provisions from the network or cache (set VOICEGARDEN_LEXICON_DIR to skip the download)"]
+fn provision_fetches_the_kurdish_bundle() {
+    use rust_tts_wrapper::tts_provision_sherpa_g2p_bundle;
+    assert!(tts_provision_sherpa_g2p_bundle(
+        c"piper-ku_TR-berfin_renas-medium-int8".as_ptr()
+    ));
+    assert!(tts_provision_sherpa_g2p_bundle(
+        c"mimic3-tn_ZA-google-low".as_ptr()
     ));
 }
 
