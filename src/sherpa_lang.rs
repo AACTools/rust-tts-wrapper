@@ -535,6 +535,15 @@ pub fn default_bundle_for_model(model: &SherpaModelInfo) -> Option<&'static Lang
     Some(&LANG_BUNDLES[default_row_in(LANG_BUNDLES, model)?])
 }
 
+/// The bundle row a caller may provision on request (#206): row
+/// presence, validated or published-but-unvalidated. Provisioning is
+/// deliberately more permissive than the download-offer gate
+/// ([`g2p_enabled_for`]): the caller labels the voice unverified.
+#[must_use]
+pub fn provisionable_bundle_for_model(model: &SherpaModelInfo) -> Option<&'static LangBundle> {
+    default_bundle_for_model(model)
+}
+
 /// The index of the default row for `model` in `rows` — the shared
 /// resolution shared by [`default_bundle_for_model`] and the
 /// [`g2p_enabled_with`] seam (tests pin the `validated` half with
@@ -676,6 +685,29 @@ mod tests {
         assert!(
             !g2p_enabled_for(&info),
             "unvalidated ku must not pass the download gate"
+        );
+    }
+
+    /// #206 pin: provisionable resolution is row-presence based —
+    /// ku resolves unvalidated (and stays download-gated), grapheme
+    /// locales without a row stay unprovisionable, validated fleet
+    /// rows resolve validated. Reverting the provision path to
+    /// validated-only fails the ku arm in CI.
+    #[test]
+    fn provisionable_resolves_unvalidated_rows_only() {
+        let ku = model("piper-ku_TR-berfin_renas-medium", "ku", "TR");
+        let row = provisionable_bundle_for_model(&ku).expect("ku is provisionable");
+        assert!(!row.validated);
+        assert!(!g2p_enabled_for(&ku));
+        assert!(
+            provisionable_bundle_for_model(&model("coqui-et-cv", "et", "ET")).is_none(),
+            "grapheme locale without a row stays unprovisionable"
+        );
+        let fr = model("piper-fr_FR-siwis-medium", "fr", "FR");
+        assert!(
+            provisionable_bundle_for_model(&fr)
+                .expect("fr provisionable")
+                .validated
         );
     }
 

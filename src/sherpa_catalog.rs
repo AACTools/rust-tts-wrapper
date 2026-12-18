@@ -74,10 +74,12 @@ pub fn readiness_for(model: &SherpaModelInfo, has_sha256: bool, deprecated: bool
     if model.url.is_empty() {
         return "blocked:no-url".to_string();
     }
-    // MMS: native character/lexicon front-end, no bundle needed — and
-    // no sha256 anywhere in the registry (a catalog-repo gap; Dasher
-    // installs MMS via its own pinned path). "Works, unverified here"
-    // rather than blocked.
+    // MMS: native character/lexicon front-end, no bundle needed. The
+    // registry now carries sha256 for model.onnx (all but one entry),
+    // but the wrapper's MMS install path also fetches tokens.txt
+    // without a digest (size-floor + shape check — sherpa_model_source),
+    // so the pair is not fully verifiable here: "unverified" rather
+    // than blocked or ready (#207).
     if model.model_type == "mms" {
         return "unverified".to_string();
     }

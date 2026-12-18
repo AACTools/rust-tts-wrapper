@@ -136,6 +136,37 @@ fn returns_the_registry_enriched_with_g2p_eligibility() {
     assert_eq!(raw, got, "the enrichment must be purely additive");
 }
 
+/// #207 registry hygiene (sherpa-onnx-models 1.5.5): MMS sizes are
+/// real, script/dialect variants carry their base `lang_code`, and
+/// `iso1` passes through untouched.
+#[cfg(feature = "sherpaonnx")]
+#[test]
+fn catalogue_mms_fields_are_populated() {
+    let ptr = tts_get_sherpa_models_json();
+    assert!(!ptr.is_null());
+    // SAFETY: the export returns an owned, NUL-terminated C string.
+    let json = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
+    tts_free_string(ptr);
+    let registry: serde_json::Value = serde_json::from_slice(&json).unwrap();
+
+    let mms_kmr = &registry["mms_kmr-script_latin"];
+    assert!(
+        mms_kmr["filesize_mb"].as_f64().is_some_and(|s| s > 100.0),
+        "mms_kmr-script_latin filesize: {mms_kmr}"
+    );
+    assert_eq!(mms_kmr["language"][0]["lang_code"], "kmr");
+    // kmr has no 639-1 (ku is the macrolanguage kur) — iso1 absent;
+    // deu carries de.
+    assert!(mms_kmr["language"][0].get("iso1").is_none());
+    assert_eq!(registry["mms_deu"]["language"][0]["iso1"], "de");
+    assert!(
+        registry["willwade-student-eng-a96"]["filesize_mb"]
+            .as_f64()
+            .is_some_and(|s| s > 0.0),
+        "student filesize was null pre-1.5.5"
+    );
+}
+
 /// A validated-flip locale: `needs_bundle` when the G2P front-end is
 /// compiled in, `blocked:g2p-unavailable` without it (validated data,
 /// absent front-end — the fix is a rebuild, not new data).
@@ -184,13 +215,13 @@ fn provision_reports_errors_for_ineligible_models() {
     assert_eq!(code, 5, "ModelNotFound: {detail}");
     assert!(detail.contains("not found"), "{detail}");
 
-    // et model: bundle exists (base manifest) but the locale is not
-    // validated — pl flipped with batch-1, so et carries the
-    // published-but-unvalidated case now
+    // et model: bundle exists in the base manifest but the locale
+    // has NO allowlist row (probe-confirmed grapheme voice) — still
+    // refused, now with the row-based message (#206)
     assert!(!tts_provision_sherpa_g2p_bundle(c"coqui-et-cv".as_ptr()));
     let (code, detail) = last_detail();
     assert_eq!(code, 5, "{detail}");
-    assert!(detail.contains("no validated G2P bundle"), "{detail}");
+    assert!(detail.contains("no G2P bundle"), "{detail}");
 
     // null pointer → InvalidConfiguration (2), no crash
     assert!(!tts_provision_sherpa_g2p_bundle(std::ptr::null()));
@@ -253,6 +284,21 @@ fn provision_fetches_the_german_bundle() {
     use rust_tts_wrapper::tts_provision_sherpa_g2p_bundle;
     assert!(tts_provision_sherpa_g2p_bundle(
         c"piper-de_DE-thorsten-medium".as_ptr()
+    ));
+}
+
+/// #206: published-but-unvalidated bundles (ku/tn allowlist rows)
+/// provision on request — the caller labels the voice unverified.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+#[test]
+#[ignore = "live: provisions from the network or cache (set VOICEGARDEN_LEXICON_DIR to skip the download)"]
+fn provision_fetches_the_kurdish_bundle() {
+    use rust_tts_wrapper::tts_provision_sherpa_g2p_bundle;
+    assert!(tts_provision_sherpa_g2p_bundle(
+        c"piper-ku_TR-berfin_renas-medium-int8".as_ptr()
+    ));
+    assert!(tts_provision_sherpa_g2p_bundle(
+        c"mimic3-tn_ZA-google-low".as_ptr()
     ));
 }
 

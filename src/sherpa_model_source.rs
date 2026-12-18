@@ -88,14 +88,21 @@ impl ModelSource for SherpaModelSource {
                         // mirrored here so an app gating on Ready
                         // keeps showing a working voice)
                         Availability::Ready
-                    } else if readiness == "needs_bundle" {
+                    } else if readiness == "needs_bundle"
+                        || (readiness == "blocked:bundle-not-validated"
+                            && crate::sherpa_lang::provisionable_bundle_for_model(&info).is_some())
+                    {
                         // #106: files-on-disk ≠ ready-offline. A
                         // needs_bundle voice with the bundle cached IS
                         // ready; without it the files exist but the
-                        // voice cannot speak offline yet.
+                        // voice cannot speak offline yet. The
+                        // bundle-not-validated arm (#206) mirrors it
+                        // for published-but-unvalidated rows (ku/tn):
+                        // readiness still reports the block, but an
+                        // installed+provisioned voice is Ready here.
                         #[cfg(feature = "sherpa-g2p")]
                         {
-                            crate::sherpa_lang::validated_bundle_for_model(&info).map_or(
+                            crate::sherpa_lang::provisionable_bundle_for_model(&info).map_or(
                                 Availability::from_readiness(&readiness),
                                 |b| {
                                     if crate::sherpa_g2p::bundle_cached(b.archive, b.key) {
@@ -266,6 +273,7 @@ fn install_locked(
 /// drives the bundle gate offline with a synthetic archive whose
 /// digest obviously differs from the registry's; `sha256_override`
 /// stands in for the registry digest in that setup).
+#[allow(clippy::too_many_lines)] // one install state machine end to end
 fn install_locked_with(
     fetcher: &dyn crate::local_models::install::HttpFetch,
     id: &str,
@@ -298,10 +306,19 @@ fn install_locked_with(
         ));
     }
     // respect the catalogue's own verdict: deprecated / no-bundle /
-    // g2p-unavailable entries are not installable through this API
+    // g2p-unavailable entries are not installable through this API.
+    // Exception (#206): published-but-unvalidated bundles install too
+    // when a provisionable row exists (ku/tn) — post-install bundle
+    // provisioning below makes the voice speak; the caller labels it
+    // unverified.
     let info = crate::sherpa_registry_info(model);
     let readiness = crate::sherpa_catalog::readiness_for(&info, true, model.deprecated);
-    if readiness.starts_with("blocked:") {
+    #[cfg(feature = "sherpa-g2p")]
+    let unvalidated_bundle_ok = readiness == "blocked:bundle-not-validated"
+        && crate::sherpa_lang::provisionable_bundle_for_model(&info).is_some();
+    #[cfg(not(feature = "sherpa-g2p"))]
+    let unvalidated_bundle_ok = false;
+    if readiness.starts_with("blocked:") && !unvalidated_bundle_ok {
         return Err(InstallError::UnsupportedUrl(format!(
             "registry entry is blocked ({readiness})"
         )));
@@ -378,9 +395,9 @@ fn install_locked_with(
     // own feature-off story): a bundle failure there is a warning,
     // not an install failure.
     #[cfg(feature = "sherpa-g2p")]
-    if readiness == "needs_bundle" {
+    if readiness == "needs_bundle" || unvalidated_bundle_ok {
         progress(0.97, "post-install");
-        if let Some(bundle) = crate::sherpa_lang::validated_bundle_for_model(&info) {
+        if let Some(bundle) = crate::sherpa_lang::provisionable_bundle_for_model(&info) {
             if let Err(e) = crate::sherpa_g2p::provision_bundle(bundle.archive, bundle.key) {
                 // English VITS degrades to the #66/#67 auto-lexicon
                 // (the codepoints path re-provisions at speak with a
@@ -617,8 +634,9 @@ fn preflight_wanted(url: &str, filesize_mb: f64) -> u64 {
     if has_archive_ext(url) {
         dl.saturating_mul(3)
     } else if is_hf_dir_url(url) {
-        // MMS pairs are ~109 MB/model with a 0 filesize in the
-        // registry — a constant, documented floor
+        // MMS pairs are ~109 MB/model downloaded (model.onnx +
+        // tokens.txt) — a constant, documented floor with headroom
+        // over the registry filesize
         260_000_000
     } else {
         dl.saturating_mul(2)
