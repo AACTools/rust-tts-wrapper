@@ -136,6 +136,37 @@ fn returns_the_registry_enriched_with_g2p_eligibility() {
     assert_eq!(raw, got, "the enrichment must be purely additive");
 }
 
+/// #207 registry hygiene (sherpa-onnx-models 1.5.5): MMS sizes are
+/// real, script/dialect variants carry their base `lang_code`, and
+/// `iso1` passes through untouched.
+#[cfg(feature = "sherpaonnx")]
+#[test]
+fn catalogue_mms_fields_are_populated() {
+    let ptr = tts_get_sherpa_models_json();
+    assert!(!ptr.is_null());
+    // SAFETY: the export returns an owned, NUL-terminated C string.
+    let json = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
+    tts_free_string(ptr);
+    let registry: serde_json::Value = serde_json::from_slice(&json).unwrap();
+
+    let mms_kmr = &registry["mms_kmr-script_latin"];
+    assert!(
+        mms_kmr["filesize_mb"].as_f64().is_some_and(|s| s > 100.0),
+        "mms_kmr-script_latin filesize: {mms_kmr}"
+    );
+    assert_eq!(mms_kmr["language"][0]["lang_code"], "kmr");
+    // kmr has no 639-1 (ku is the macrolanguage kur) — iso1 absent;
+    // deu carries de.
+    assert!(mms_kmr["language"][0].get("iso1").is_none());
+    assert_eq!(registry["mms_deu"]["language"][0]["iso1"], "de");
+    assert!(
+        registry["willwade-student-eng-a96"]["filesize_mb"]
+            .as_f64()
+            .is_some_and(|s| s > 0.0),
+        "student filesize was null pre-1.5.5"
+    );
+}
+
 /// A validated-flip locale: `needs_bundle` when the G2P front-end is
 /// compiled in, `blocked:g2p-unavailable` without it (validated data,
 /// absent front-end — the fix is a rebuild, not new data).

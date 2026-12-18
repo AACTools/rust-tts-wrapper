@@ -535,10 +535,14 @@ char *tts_get_sherpa_models_json(void);
  * true when the bundle is present in the cache afterwards.
  *
  * Requires the `sherpa-g2p` feature (false with an EngineNotAvailable
- * detail otherwise) and a model whose language has a validated
- * allowlist row (false with a ModelNotFound detail otherwise). The
- * cache honors `VOICEGARDEN_LEXICON_DIR`; a cache miss downloads
- * 13–19 MB and verifies the manifest sha256.
+ * detail otherwise) and a model whose language has an allowlist row
+ * — validated or published-but-unvalidated (false with a
+ * ModelNotFound detail, plus a log line, otherwise). Unvalidated
+ * rows provision on request (#206): the caller decides how to label
+ * the voice; the download-offer gate (`g2pEnabled` in the catalogue)
+ * stays validation-based. The cache honors
+ * `VOICEGARDEN_LEXICON_DIR`; a cache miss downloads the bundle and
+ * verifies the manifest sha256.
  */
 bool tts_provision_sherpa_g2p_bundle(const char *model_id);
 
