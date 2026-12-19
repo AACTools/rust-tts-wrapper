@@ -359,10 +359,20 @@ mod tests {
     }
 
     /// #209: probe-confirmed grapheme voices are ready outright;
-    /// phoneme-class siblings in the same locales are not.
+    /// phoneme-class siblings in the same locales are not. The id
+    /// list is literal (not the const) so a typo'd const entry or a
+    /// registry rename fails here.
     #[test]
     fn grapheme_ready_models_are_ready() {
-        for id in GRAPHEME_READY_MODELS {
+        let expected = [
+            "coqui-bg-cv",
+            "coqui-et-cv",
+            "coqui-ga-cv",
+            "coqui-lt-cv",
+            "coqui-mt-cv",
+        ];
+        assert_eq!(GRAPHEME_READY_MODELS, expected.as_slice());
+        for id in expected {
             assert_eq!(
                 readiness_for(&model(id, "vits", "bg"), true, false),
                 "ready",

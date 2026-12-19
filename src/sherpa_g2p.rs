@@ -2814,8 +2814,8 @@ batch1_normalizer!(
 // beyond kétézer, Norwegian tjueto outside the nob bundle).
 //
 // hr excluded (coqui voice has multi-char <BOS> tokens — the
-// codepoints path cannot address them); vi excluded (grapheme voice,
-// confirmed by the voicegarden audit).
+// codepoints path cannot address them); vi excluded pending a
+// per-voice probe (voices re-probed phoneme-class, #209).
 //
 // Conventions follow the languages: closed agglutinative compounds
 // (hu ml ne — 21-99 are single words there), conjunction-linked tens
