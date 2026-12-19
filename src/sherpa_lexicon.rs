@@ -325,6 +325,11 @@ fn collect_token_pairs(
     let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
     let mut out: Vec<(i64, String)> = Vec::new();
+    // Symbols already emitted (base or case-alt): cross-symbol case
+    // folds can collide (σ/ς both uppercase to Σ; ı/i to I) — sherpa's
+    // converter suppresses duplicate-uppercased symbols entirely, so
+    // first-emitted wins here too.
+    let mut emitted: HashSet<String> = HashSet::new();
     let usable = |symbol: &str| {
         symbol.chars().count() == 1
             && (symbol == " " || !symbol.chars().next().is_some_and(char::is_whitespace))
@@ -344,9 +349,15 @@ fn collect_token_pairs(
             continue;
         }
         out.push((id, symbol.clone()));
+        emitted.insert(symbol.clone());
         if case_dups {
             for alt in [symbol.to_lowercase(), symbol.to_uppercase()] {
-                if alt != *symbol && usable(&alt) && !map.contains_key(&alt) {
+                if alt != *symbol
+                    && usable(&alt)
+                    && !map.contains_key(&alt)
+                    && !emitted.contains(&alt)
+                {
+                    emitted.insert(alt.clone());
                     out.push((id, alt));
                 }
             }
@@ -1515,6 +1526,26 @@ mod tests {
             !tokens.lines().any(str::is_empty),
             "no blank lines:\n{tokens}"
         );
+    }
+
+    /// Cross-symbol case folds collide (σ/ς → Σ): the alt is emitted
+    /// once (first by sorted-symbol order), matching sherpa's
+    /// converter suppressing duplicate-uppercased symbols.
+    #[test]
+    fn ensure_tokens_txt_case_alt_dedup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("vocab.json"),
+            "{\"a\": 0, \"b\": 1, \"c\": 2, \"d\": 3, \"e\": 4, \"f\": 5, \"g\": 6, \
+             \"h\": 7, \"i\": 8, \"j\": 9, \"σ\": 53, \"ς\": 61}",
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        assert_eq!(tokens.matches("Σ ").count(), 1, "{tokens}");
+        assert!(tokens.contains("σ 53\n"), "{tokens}");
+        assert!(tokens.contains("ς 61\n"), "{tokens}");
     }
 
     /// tokenizer.json (model.vocab) is the third source in the chain.
