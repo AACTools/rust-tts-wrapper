@@ -737,4 +737,59 @@ mod tests {
             assert_eq!(&text[off..off + len], word, "offset resolves: {b}");
         }
     }
+
+    /// #213 pin: the factory credential `"streaming": "true"` reaches
+    /// PhononParams (a typo'd key would silently keep buffered
+    /// delivery). Cache-gated like the ordering tests above.
+    #[test]
+    fn factory_streaming_credential_enables_live_delivery() {
+        use std::sync::{Arc, Mutex};
+        let model_path = crate::phonon_model_source::resolve_installed_files("phonon-31m-en")
+            .or_else(|| {
+                let dir = std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".cache/rust-tts-wrapper/phonon-31m-en"))?;
+                (dir.join("config.json").is_file() && dir.join("model.q8.gguf").is_file())
+                    .then(|| dir.to_string_lossy().into_owned())
+            });
+        let Some(model_path) = model_path else {
+            eprintln!("skipping: phonon-31m-en not installed locally");
+            return;
+        };
+        let creds = format!(
+            r#"{{"modelPath":{},"streaming":"true"}}"#,
+            serde_json::Value::String(model_path)
+        );
+        let engine = crate::factory::create_engine("phonon", &creds).expect("engine via factory");
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_audio = Arc::clone(&log);
+        let log_boundary = Arc::clone(&log);
+        engine
+            .speak(
+                "Hello from Phonon boundaries today.",
+                None,
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut move |_bytes: &[u8]| {
+                    log_audio.lock().expect("log").push("A".to_string());
+                }),
+                Some(
+                    &mut move |_w: &str, _s: f32, _e: f32, _o: i32, _l: i32, _est: bool| {
+                        log_boundary.lock().expect("log").push("B".to_string());
+                    },
+                ),
+                None,
+            )
+            .expect("speak");
+        let log = log.lock().expect("log");
+        let first_b = log.iter().position(|e| e == "B");
+        let last_a = log.iter().rposition(|e| e == "A");
+        let (Some(first_b), Some(last_a)) = (first_b, last_a) else {
+            panic!("expected audio and boundaries, got {log:?}");
+        };
+        assert!(
+            first_b > last_a,
+            "factory streaming credential must enable live delivery: {log:?}"
+        );
+    }
 }
