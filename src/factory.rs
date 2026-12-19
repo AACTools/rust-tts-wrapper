@@ -419,6 +419,11 @@ fn create_engine_inner(
                     temperature: creds.get("temperature").and_then(|s| s.parse().ok()),
                     seed: creds.get("seed").and_then(|s| s.parse().ok()),
                     voice_file: creds.get("voiceFile").cloned().filter(|r| !r.is_empty()),
+                    // #213: live delivery opt-in ("true"/"1", the
+                    // lexiconCompat convention)
+                    streaming: creds
+                        .get("streaming")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
                 };
                 return match PhononEngine::new(params) {
                     Ok(engine) => Ok(Arc::new(engine)),
@@ -629,7 +634,7 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
         name: "Phonon TTS (tiny, streaming-first, on-device)".into(),
         needs_credentials: true,
         credential_keys_json:
-            r#"["modelPath","voice","language","quant","temperature","seed","voiceFile","wordAligner","p2gModel","p2gLang"]"#
+            r#"["modelPath","voice","language","quant","temperature","seed","voiceFile","streaming","wordAligner","p2gModel","p2gLang"]"#
             .into(),
     });
 

@@ -81,7 +81,7 @@ Omit `modelPath` to use the default install dir
 (`~/.rust-tts-wrapper/sherpaonnx`, relocatable via `TTS_MODELS_DIR`).
 | qwen3-local | `modelsDir` (required), `threads`, `temperature`, `topK`, `maxTokens`, `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
 | omnivoice-local | `modelPath`, `codecPath` (required GGUFs), `numSteps`, `seed`, `instruct`, `device`, `language`, `wordAligner` (opt-in, `word-align` feature), `p2gModel`, `p2gLang` (opt-in, `ssml-phoneme` feature) |
-| phonon | `modelPath` (required checkpoint folder), `voice`, `language`, `quant`, `temperature`, `seed`, `voiceFile`, `wordAligner`, `p2gModel`, `p2gLang` (wordAligner/p2gModel/p2gLang are opt-in, like omnivoice) |
+| phonon | `modelPath` (required checkpoint folder), `voice`, `language`, `quant`, `temperature`, `seed`, `voiceFile`, `streaming`, `wordAligner`, `p2gModel`, `p2gLang` (wordAligner/p2gModel/p2gLang are opt-in, like omnivoice; `streaming` switches to live audio delivery with boundaries after the audio — see the Phonon section) |
 | floravox | `modelsDir`, `modelId`, `misaki`, `chars`, `speaker` |
 | pocket | `bundleDir`, `reference` |
 
@@ -304,6 +304,15 @@ temperature/seed, volume as PCM gain. **Not** supported (the model has
 no API): SSML (stripped/expanded like omnivoice), word events
 (estimated from the delivered audio; the `word-align` middleware can
 make them real), marks, rate, pitch, pause/resume.
+
+**Delivery mode** (#213): with a boundary callback registered, the
+default is in-step buffered delivery (audio + estimated boundaries
+handed over together at completion — correct placement for hosts
+that queue events with the audio, e.g. SAPI 5). The `streaming`
+credential (`"true"`/`"1"`) switches to live chunk delivery with
+boundaries emitted after the audio — choose it when the host kills
+requests that produce no audio promptly (macOS speech does after
+10 s), accepting post-hoc boundary timing.
 
 **Licensing** (optional engine, user-supplied model): the code is
 MIT OR Apache-2.0; the English Phonon 31m model is Apache-2.0, but

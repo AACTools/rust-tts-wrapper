@@ -62,6 +62,13 @@ pub struct PhononParams {
     /// so cloning from raw audio is not supported by them — a voice
     /// FILE is the way to bring a voice.
     pub voice_file: Option<String>,
+    /// Live streaming delivery (#213): hand audio chunks over as the
+    /// runtime produces them even when a boundary callback is
+    /// registered (boundaries then follow after the audio, estimated
+    /// over the delivered total). Default `false` keeps the #198
+    /// in-step buffered delivery for boundary consumers — hosts with
+    /// a no-audio watchdog (e.g. macOS's 10 s rule) opt in here.
+    pub streaming: bool,
 }
 
 impl Default for PhononParams {
@@ -74,6 +81,7 @@ impl Default for PhononParams {
             temperature: None,
             seed: None,
             voice_file: None,
+            streaming: false,
         }
     }
 }
@@ -316,16 +324,44 @@ impl TtsEngine for PhononEngine {
             let stream = synth
                 .stream_with(&plain, &opts)
                 .map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
-            if on_boundary.is_none() {
-                // No boundary consumer: stream live, first audio as
-                // soon as the runtime produces it.
+            if on_boundary.is_none() || self.params.streaming {
+                // Live path: chunks handed over as produced, first
+                // audio as soon as the runtime yields it. With a
+                // boundary consumer + streaming (#213), estimated
+                // boundaries follow after the audio (v1.21.4
+                // semantics, now with real char offsets) — hosts with
+                // a no-audio watchdog (macOS's 10 s rule) choose this
+                // over the in-step buffered path below.
+                let mut delivered = 0usize; // f32 samples
+                let mut stopped = false;
                 for chunk in stream {
                     if self.stop_requested.load(Ordering::Relaxed) {
+                        stopped = true;
                         break; // dropping the stream ends generation
                     }
                     let samples =
                         chunk.map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
+                    delivered += samples.len();
                     emit_audio(&samples);
+                }
+                if !stopped {
+                    if let Some(cb) = on_boundary.as_deref_mut() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let total_secs = delivered as f32 / PHONON_SAMPLE_RATE as f32;
+                        if total_secs > 0.0 {
+                            let estimates =
+                                crate::engine::weighted_boundaries_scaled(&plain, total_secs);
+                            let estimate_plan =
+                                crate::boundaries::EstimatePlan::from_estimates(&estimates, &plain);
+                            for i in 0..estimate_plan.len() {
+                                if self.stop_requested.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let e = estimate_plan.event(i).expect("index in range");
+                                cb(&e.word, e.start_s, e.end_s, e.char_offset, e.char_len, true);
+                            }
+                        }
+                    }
                 }
             } else {
                 // #198: with a boundary consumer registered, buffer
@@ -338,7 +374,7 @@ impl TtsEngine for PhononEngine {
                 // audio position, e.g. SAPI 5, highlighted the whole
                 // sentence at the end). The runtime exposes no total
                 // duration up front, so live estimates cannot be
-                // computed; the no-boundary path above stays streaming.
+                // computed; the live path above stays streaming.
                 // No native timings (the word-align middleware can
                 // make these real).
                 let mut all: Vec<f32> = Vec::new();
@@ -523,6 +559,10 @@ mod tests {
         assert!(p.model_path.is_empty(), "no default model path");
         assert!(p.voice.is_none());
         assert_eq!(p.quant, "");
+        assert!(
+            !p.streaming,
+            "buffered in-step delivery is the default (#213)"
+        );
         let _ = p.temperature;
     }
 
@@ -625,5 +665,131 @@ mod tests {
             let len: usize = len.parse().expect("len parses");
             assert_eq!(&text[off..off + len], word, "offset resolves: {b}");
         }
+    }
+
+    /// #213: with `streaming: true`, audio is delivered live and the
+    /// estimated boundaries follow after it (v1.21.4 semantics) —
+    /// the opposite ordering of the buffered in-step path above,
+    /// with the same real char offsets. Cache-gated like the
+    /// interleave test.
+    #[test]
+    fn streaming_boundaries_follow_audio() {
+        use std::sync::{Arc, Mutex};
+        let model_path = crate::phonon_model_source::resolve_installed_files("phonon-31m-en")
+            .or_else(|| {
+                let dir = std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".cache/rust-tts-wrapper/phonon-31m-en"))?;
+                (dir.join("config.json").is_file() && dir.join("model.q8.gguf").is_file())
+                    .then(|| dir.to_string_lossy().into_owned())
+            });
+        let Some(model_path) = model_path else {
+            eprintln!("skipping: phonon-31m-en not installed locally");
+            return;
+        };
+        let engine = PhononEngine::new(PhononParams {
+            model_path,
+            streaming: true,
+            ..PhononParams::default()
+        })
+        .expect("engine loads");
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_audio = Arc::clone(&log);
+        let log_boundary = Arc::clone(&log);
+        let text = "Hello from Phonon boundaries today.";
+        engine
+            .speak(
+                text,
+                None,
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut move |_bytes: &[u8]| {
+                    log_audio.lock().expect("log").push("A".to_string());
+                }),
+                Some(
+                    &mut move |word: &str, _s: f32, _e: f32, off: i32, len: i32, _est: bool| {
+                        log_boundary
+                            .lock()
+                            .expect("log")
+                            .push(format!("B:{word}@{off}+{len}"));
+                    },
+                ),
+                None,
+            )
+            .expect("speak");
+        let log = log.lock().expect("log");
+        let first_b = log.iter().position(|e| e.starts_with("B:"));
+        let last_a = log.iter().rposition(|e| e == "A");
+        let (Some(first_b), Some(last_a)) = (first_b, last_a) else {
+            panic!("expected audio and boundaries, got {log:?}");
+        };
+        assert!(
+            first_b > last_a,
+            "streaming boundaries follow the audio: {log:?}"
+        );
+        let boundaries: Vec<&String> = log.iter().filter(|e| e.starts_with("B:")).collect();
+        assert_eq!(boundaries.len(), 5, "one per word: {log:?}");
+        for b in &boundaries {
+            let (word, range) = b[2..].split_once('@').expect("word@off");
+            let (off, len) = range.split_once('+').expect("off+len");
+            let off: usize = off.parse().expect("offset parses");
+            let len: usize = len.parse().expect("len parses");
+            assert_eq!(&text[off..off + len], word, "offset resolves: {b}");
+        }
+    }
+
+    /// #213 pin: the factory credential `"streaming": "true"` reaches
+    /// PhononParams (a typo'd key would silently keep buffered
+    /// delivery). Cache-gated like the ordering tests above.
+    #[test]
+    fn factory_streaming_credential_enables_live_delivery() {
+        use std::sync::{Arc, Mutex};
+        let model_path = crate::phonon_model_source::resolve_installed_files("phonon-31m-en")
+            .or_else(|| {
+                let dir = std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".cache/rust-tts-wrapper/phonon-31m-en"))?;
+                (dir.join("config.json").is_file() && dir.join("model.q8.gguf").is_file())
+                    .then(|| dir.to_string_lossy().into_owned())
+            });
+        let Some(model_path) = model_path else {
+            eprintln!("skipping: phonon-31m-en not installed locally");
+            return;
+        };
+        let creds = format!(
+            r#"{{"modelPath":{},"streaming":"true"}}"#,
+            serde_json::Value::String(model_path)
+        );
+        let engine = crate::factory::create_engine("phonon", &creds).expect("engine via factory");
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_audio = Arc::clone(&log);
+        let log_boundary = Arc::clone(&log);
+        engine
+            .speak(
+                "Hello from Phonon boundaries today.",
+                None,
+                1.0,
+                1.0,
+                1.0,
+                Some(&mut move |_bytes: &[u8]| {
+                    log_audio.lock().expect("log").push("A".to_string());
+                }),
+                Some(
+                    &mut move |_w: &str, _s: f32, _e: f32, _o: i32, _l: i32, _est: bool| {
+                        log_boundary.lock().expect("log").push("B".to_string());
+                    },
+                ),
+                None,
+            )
+            .expect("speak");
+        let log = log.lock().expect("log");
+        let first_b = log.iter().position(|e| e == "B");
+        let last_a = log.iter().rposition(|e| e == "A");
+        let (Some(first_b), Some(last_a)) = (first_b, last_a) else {
+            panic!("expected audio and boundaries, got {log:?}");
+        };
+        assert!(
+            first_b > last_a,
+            "factory streaming credential must enable live delivery: {log:?}"
+        );
     }
 }

@@ -430,6 +430,10 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::number("seed", "Seed"),
                 SetupField::file("voiceFile", "Extra voice file")
                     .help("A .safetensors voice from the Phonon voice catalog or Gradium Studio (registered under its file stem)"),
+                SetupField::choice("streaming", "Live streaming delivery")
+                    .choices(&["false", "true"])
+                    .help("true: audio handed over live as generated, word boundaries after the audio (for hosts with a no-audio watchdog, e.g. macOS); false (default): buffered in-step boundaries"),
+
                 SetupField::file("wordAligner", "MMS aligner ONNX")
                     .help("Optional (word-align feature): real word boundaries via CTC forced alignment"),
                 SetupField::directory("p2gModel", "ByT5 P2G model dir")
