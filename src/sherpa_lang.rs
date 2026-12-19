@@ -380,9 +380,10 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
     // ── wave-3 locale flips (#92 wave 3, voicegarden v0.6.1):
     // all probe-validated (0 words dropped) with the locale-script
     // sentences; the folds live in the vocab ladder (ʱ strip, ɽ→ɾ,
-    // ᵑ→ŋ). vi/gu/ga/et/lt/mt/hr/bg are NOT here — probe-confirmed
-    // grapheme voices (character-token vocabularies, no lexicon
-    // applies; voicegarden-lexicons#12 verdicts + our vi probe).
+    // ᵑ→ŋ). et/ga/lt/mt/bg coqui voices are grapheme voices (see the
+    // ready carve-out in sherpa_catalog); vi/gu/piper-lt voices are
+    // phoneme-class on re-inspection — all NOT here pending
+    // per-voice probes (hr excluded on token shape, see catalog).
     LangBundle {
         bcp47: "fa",
         // BASE-manifest key (v0.6.1: base carries `fa`, expanded
