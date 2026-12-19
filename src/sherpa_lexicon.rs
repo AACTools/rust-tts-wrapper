@@ -26,7 +26,7 @@
 //! works for any language where the gruut inventory ⊆ model inventory
 //! (or decomposes into it).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -179,8 +179,10 @@ pub fn read_tokens_txt_public(path: &Path) -> Result<HashSet<String>, LexiconGen
     read_tokens_txt(path)
 }
 
-/// Derive a missing `tokens.txt` from a Piper voice's `.onnx.json`
-/// config (`phoneme_id_map`: symbol → `[id]`).
+/// Derive a missing `tokens.txt` from the model's own vocabulary
+/// source, in order: a Piper voice's `.onnx.json` config
+/// (`phoneme_id_map`: symbol → `[id]`), an MMS `vocab.json`
+/// (symbol → id), or a `tokenizer.json` `model.vocab`.
 ///
 /// Raw Piper downloads (VoiceGarden-SAPI provisions some voices this
 /// way) ship `X.onnx` + `X.onnx.json` with no `tokens.txt`; the
@@ -188,7 +190,11 @@ pub fn read_tokens_txt_public(path: &Path) -> Result<HashSet<String>, LexiconGen
 /// (sorted by id, `symbol id` per line) reproduces those files —
 /// verified entry-for-entry against
 /// `vits-piper-ku_TR-berfin_renas-medium` (161/161, including the
-/// space symbol at id 3 whose line is `"  3"`).
+/// space symbol at id 3 whose line is `"  3"`). MMS `vocab.json`
+/// derivation likewise matches sherpa's shipped MMS `tokens.txt`
+/// including its case-duplicate lines (#204). Manually-placed MMS
+/// dirs (facebook `mms-tts-*` vocab.json beside a converted
+/// `model.onnx`) take the vocab.json path.
 ///
 /// Symbols are filtered the way sherpa-onnx's own converter filters
 /// them: single-character only (its Piper token reader `_Exit`s the
@@ -205,6 +211,8 @@ pub fn read_tokens_txt_public(path: &Path) -> Result<HashSet<String>, LexiconGen
 /// # Errors
 /// Returns an error when a candidate config exists but cannot be
 /// read/parsed or the write fails.
+// clippy suggests Path::extension here, but these are file-name strings
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
     // Unique temp names across threads/processes (lexicon pattern).
     static GEN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -212,69 +220,62 @@ pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
     if dest.exists() {
         return Ok(false);
     }
-    // Only a config whose .onnx sits beside it: an orphaned config
-    // (stale/mismatched) must never lock in a wrong-but-loadable
-    // tokens.txt via the exists-gate above.
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    // Gather sources in one directory pass. Only configs whose .onnx
+    // sits beside them count: an orphaned config (stale/mismatched)
+    // must never lock in a wrong-but-loadable tokens.txt via the
+    // exists-gate above.
+    let mut paired_json: Vec<PathBuf> = Vec::new();
+    let mut has_onnx = false;
     let rd = std::fs::read_dir(model_dir)
         .map_err(|e| LexiconGenError(format!("reading {}: {e}", model_dir.display())))?;
     for entry in rd.filter_map(Result::ok) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(stem) = name.strip_suffix(".onnx.json") else {
-            continue;
-        };
-        if model_dir.join(format!("{stem}.onnx")).is_file() {
-            candidates.push(entry.path());
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".onnx") && !lower.ends_with(".onnx.json") {
+            has_onnx = true;
+        }
+        if let Some(stem) = name.strip_suffix(".onnx.json") {
+            if model_dir.join(format!("{stem}.onnx")).is_file() {
+                paired_json.push(entry.path());
+            }
         }
     }
-    candidates.sort();
-    let Some(cfg_path) = candidates.first() else {
-        return Ok(false);
-    };
-    let text = std::fs::read_to_string(cfg_path)
-        .map_err(|e| LexiconGenError(format!("reading {}: {e}", cfg_path.display())))?;
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| LexiconGenError(format!("parsing {}: {e}", cfg_path.display())))?;
-    let Some(map) = json.get("phoneme_id_map").and_then(|v| v.as_object()) else {
-        return Ok(false);
-    };
-    // Iterate in symbol order so duplicate-id winners are
-    // deterministic regardless of serde_json's preserve_order feature.
-    let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    let mut by_id: BTreeMap<i64, String> = BTreeMap::new();
-    for (symbol, value) in entries {
-        // sherpa-onnx's Piper reader _Exit()s the host process on a
-        // token that is not exactly one UTF-32 codepoint — multi-char
-        // diphthong/pinyin keys must be skipped, as must whitespace
-        // symbols other than the space (a "\n" symbol would write a
-        // blank line + a second space definition). Parity with
-        // sherpa's own converter (`len(s) > 1: continue`).
-        if symbol.chars().count() != 1
-            || (symbol != " " && symbol.chars().next().is_some_and(char::is_whitespace))
-        {
-            continue;
+    paired_json.sort();
+
+    // Source chain (#204): Piper phoneme_id_map, then MMS vocab.json,
+    // then tokenizer.json model.vocab. Each source that exists but
+    // yields <10 usable entries falls through to the next.
+    let mut pairs: Vec<(i64, String)> = Vec::new();
+    if let Some(cfg_path) = paired_json.first() {
+        if let Some(map) = read_json_object_map(cfg_path, &["phoneme_id_map"])? {
+            pairs = collect_token_pairs(&map, false);
         }
-        let id_opt = value.as_i64().or_else(|| {
-            value
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(serde_json::Value::as_i64)
-        });
-        let Some(id) = id_opt else { continue };
-        if id < 0 {
-            continue;
-        }
-        by_id.entry(id).or_insert_with(|| symbol.clone());
     }
-    // Real Piper inventories are 100+ symbols; refuse junk maps the
-    // way the MMS tokens fetch refuses implausible files.
-    if by_id.len() < 10 {
+    if pairs.len() < 10 && has_onnx {
+        let vocab = model_dir.join("vocab.json");
+        if vocab.is_file() {
+            if let Some(map) = read_json_object_map(&vocab, &[])? {
+                pairs = collect_token_pairs(&map, true);
+            }
+        }
+    }
+    if pairs.len() < 10 && has_onnx {
+        let tokenizer = model_dir.join("tokenizer.json");
+        if tokenizer.is_file() {
+            if let Some(map) = read_json_object_map(&tokenizer, &["model", "vocab"])? {
+                pairs = collect_token_pairs(&map, true);
+            }
+        }
+    }
+    // Real inventories are 30+ symbols; refuse junk maps the way the
+    // MMS tokens fetch refuses implausible files.
+    if pairs.len() < 10 {
         return Ok(false);
     }
+    pairs.sort();
     let mut out = String::new();
-    for (id, symbol) in &by_id {
+    for (id, symbol) in &pairs {
         use std::fmt::Write as _;
         let _ = writeln!(out, "{symbol} {id}");
     }
@@ -287,6 +288,82 @@ pub fn ensure_tokens_txt(model_dir: &Path) -> Result<bool, LexiconGenError> {
         return Err(LexiconGenError(format!("writing {}: {e}", dest.display())));
     }
     Ok(true)
+}
+
+/// Read the JSON object at `key_path` in `path` (`&[]` = the root
+/// object). `Ok(None)` when the key path is absent or not an object;
+/// read/parse failures are `Err` (a present-but-broken source should
+/// be visible, not silently skipped).
+fn read_json_object_map(
+    path: &Path,
+    key_path: &[&str],
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, LexiconGenError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| LexiconGenError(format!("reading {}: {e}", path.display())))?;
+    let json: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| LexiconGenError(format!("parsing {}: {e}", path.display())))?;
+    let mut cur = &json;
+    for key in key_path {
+        let Some(next) = cur.get(*key) else {
+            return Ok(None);
+        };
+        cur = next;
+    }
+    Ok(cur.as_object().cloned())
+}
+
+/// Collect `(id, symbol)` pairs from a symbol→id map under the
+/// host-safety filter (see [`ensure_tokens_txt`]). Iteration is in
+/// symbol order so results are deterministic regardless of
+/// serde_json's `preserve_order` feature. With `case_dups`, each
+/// symbol also emits its case-swapped counterpart at the same id
+/// (sherpa's MMS conversion does this; its Piper files don't).
+fn collect_token_pairs(
+    map: &serde_json::Map<String, serde_json::Value>,
+    case_dups: bool,
+) -> Vec<(i64, String)> {
+    let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out: Vec<(i64, String)> = Vec::new();
+    // Symbols already emitted (base or case-alt): cross-symbol case
+    // folds can collide (σ/ς both uppercase to Σ; ı/i to I) — sherpa's
+    // converter suppresses duplicate-uppercased symbols entirely, so
+    // first-emitted wins here too.
+    let mut emitted: HashSet<String> = HashSet::new();
+    let usable = |symbol: &str| {
+        symbol.chars().count() == 1
+            && (symbol == " " || !symbol.chars().next().is_some_and(char::is_whitespace))
+    };
+    for (symbol, value) in entries {
+        if !usable(symbol) {
+            continue;
+        }
+        let id_opt = value.as_i64().or_else(|| {
+            value
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(serde_json::Value::as_i64)
+        });
+        let Some(id) = id_opt else { continue };
+        if id < 0 {
+            continue;
+        }
+        out.push((id, symbol.clone()));
+        emitted.insert(symbol.clone());
+        if case_dups {
+            for alt in [symbol.to_lowercase(), symbol.to_uppercase()] {
+                if alt != *symbol
+                    && usable(&alt)
+                    && !map.contains_key(&alt)
+                    && !emitted.contains(&alt)
+                {
+                    emitted.insert(alt.clone());
+                    out.push((id, alt));
+                }
+            }
+        }
+    }
+    out
 }
 
 // ──────────────────────────────────────────────────────────────────
@@ -1420,6 +1497,89 @@ mod tests {
         assert!(ensure_tokens_txt(dir.path()).expect("paired derives"));
         let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
         assert!(tokens.contains("\nz 10\n"), "{tokens}");
+    }
+
+    /// #204: MMS vocab.json (facebook layout) beside a converted
+    /// model.onnx derives tokens.txt — including sherpa's
+    /// case-duplicate lines (k/K same id) — with the host-safety
+    /// filter applied (multi-char piece skipped).
+    #[test]
+    fn ensure_tokens_txt_derives_from_mms_vocab_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("vocab.json"),
+            r#"{" ": 19, "'": 1, "-": 14, "0": 23, "k": 0, "z": 2, "y": 3, "u": 4,
+                "a": 26, "e": 7, "ab": 40, "\n": 41, "–": 10}"#,
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        // case dups: k→K, z→Z, y→Y, u→U, a→A, e→E at the same ids
+        for line in [
+            "k 0\n", "K 0\n", "z 2\n", "Z 2\n", "a 26\n", "A 26\n", "  19\n",
+        ] {
+            assert!(tokens.contains(line), "missing {line:?} in:\n{tokens}");
+        }
+        assert!(!tokens.contains("ab"), "multi-char piece must be skipped");
+        assert!(
+            !tokens.lines().any(str::is_empty),
+            "no blank lines:\n{tokens}"
+        );
+    }
+
+    /// Cross-symbol case folds collide (σ/ς → Σ): the alt is emitted
+    /// once (first by sorted-symbol order), matching sherpa's
+    /// converter suppressing duplicate-uppercased symbols.
+    #[test]
+    fn ensure_tokens_txt_case_alt_dedup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("vocab.json"),
+            "{\"a\": 0, \"b\": 1, \"c\": 2, \"d\": 3, \"e\": 4, \"f\": 5, \"g\": 6, \
+             \"h\": 7, \"i\": 8, \"j\": 9, \"σ\": 53, \"ς\": 61}",
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        assert_eq!(tokens.matches("Σ ").count(), 1, "{tokens}");
+        assert!(tokens.contains("σ 53\n"), "{tokens}");
+        assert!(tokens.contains("ς 61\n"), "{tokens}");
+    }
+
+    /// tokenizer.json (model.vocab) is the third source in the chain.
+    #[test]
+    fn ensure_tokens_txt_derives_from_tokenizer_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.onnx"), b"fake").unwrap();
+        std::fs::write(
+            dir.path().join("tokenizer.json"),
+            r#"{"model": {"type": "Unigram", "vocab": {
+                "a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5, "g": 6,
+                "h": 7, "i": 8, "j": 9, "k": 10, "ab": 11}}}"#,
+        )
+        .unwrap();
+        assert!(ensure_tokens_txt(dir.path()).expect("derive"));
+        let tokens = std::fs::read_to_string(dir.path().join("tokens.txt")).unwrap();
+        assert!(tokens.contains("k 10\n"), "{tokens}");
+        assert!(tokens.contains("K 10\n"), "{tokens}");
+        assert!(!tokens.contains("ab 11"), "{tokens}");
+    }
+
+    /// vocab.json without a sibling .onnx must not derive (same
+    /// anti-orphan discipline as the .onnx.json source).
+    #[test]
+    fn ensure_tokens_txt_vocab_requires_sibling_onnx() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("vocab.json"),
+            r#"{"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5, "g": 6,
+                "h": 7, "i": 8, "j": 9, "k": 10}"#,
+        )
+        .unwrap();
+        assert!(!ensure_tokens_txt(dir.path()).expect("orphan refused"));
+        assert!(!dir.path().join("tokens.txt").exists());
     }
 
     #[test]

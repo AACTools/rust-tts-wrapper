@@ -668,7 +668,7 @@ impl SherpaOnnxEngine {
         // lexicon generation below, which reads tokens.txt.
         match crate::sherpa_lexicon::ensure_tokens_txt(&model_dir) {
             Ok(true) => eprintln!(
-                "sherpa: derived tokens.txt for '{}' from its .onnx.json phoneme_id_map",
+                "sherpa: derived tokens.txt for '{}' from its vocabulary source",
                 self.loaded_model_id
             ),
             Ok(false) => {}
