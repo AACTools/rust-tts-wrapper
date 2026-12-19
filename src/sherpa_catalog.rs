@@ -35,7 +35,8 @@ use crate::types::SherpaModelInfo;
 /// locales the wrapper's front-end cannot use at all, which stay
 /// `blocked:no-bundle` so the installer never provisions a bundle the
 /// G2P path would reject (hr: multi-char <BOS> tokens panic the
-/// codepoints conversion; vi: grapheme voice, no lexicon applies).
+/// codepoints conversion). vi left the exclusion when its voices were
+/// re-probed phoneme-class (#209): bundle published, row pending.
 const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
     // base manifest: the grapheme-voice verdict locales stay listed
     // (their bundles are real products; a voice-family flip is a
@@ -46,8 +47,26 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
     // ku/bg/tn: published in v0.7.0's base manifest with
     // (unvalidated) allowlist rows — listed so their voices report
     // blocked:bundle-not-validated, not blocked:no-bundle.
-    "ku", "bg", "tn", // expanded-only, still unvalidated (no voices: he/ta)
+    "ku", "bg", "tn",
+    // vi: bundle published; voices re-probed phoneme-class (#209) —
+    // listed like the other published-but-rowless locales.
+    "vi", // expanded-only, still unvalidated (no voices: he/ta)
     "he", "ta",
+];
+
+/// Probe-confirmed grapheme voices (#209): character-token
+/// vocabularies that read text natively through sherpa-onnx 2.x's
+/// text path — no bundle needed, so readiness is `ready` outright.
+/// Per-model, not per-locale: phoneme-class siblings in the same
+/// locales (piper-lt-*, mimic3-vi-*, piper-vi-*) stay
+/// `blocked:bundle-not-validated`. Verified by synthesis
+/// 2026-12-18 (all five produce audio via the text path).
+const GRAPHEME_READY_MODELS: &[&str] = &[
+    "coqui-bg-cv",
+    "coqui-et-cv",
+    "coqui-ga-cv",
+    "coqui-lt-cv",
+    "coqui-mt-cv",
 ];
 
 /// The catalog schema/semantics version surfaced as `catalogVersion`
@@ -58,8 +77,10 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
 /// (1.14.0, 78 models `blocked:bundle-not-validated` →
 /// `needs_bundle`); 3 = registry-audit batch: ku/bg/tn published
 /// bundles join the set (their voices report
-/// `blocked:bundle-not-validated` instead of `blocked:no-bundle`).
-pub const CATALOG_VERSION: u32 = 3;
+/// `blocked:bundle-not-validated` instead of `blocked:no-bundle`);
+/// 4 = grapheme-ready carve-out (#209: five coqui grapheme voices
+/// report `ready`; vi joins the published set).
+pub const CATALOG_VERSION: u32 = 4;
 
 /// Compute the readiness value for one registry model.
 ///
@@ -130,6 +151,11 @@ fn vits_readiness(model: &SherpaModelInfo) -> String {
         if validated_g2p && cfg!(feature = "sherpa-g2p") {
             return "needs_bundle".to_string();
         }
+        return "ready".to_string();
+    }
+    // Probe-confirmed grapheme voices (#209): character-token
+    // vocabularies synthesize from raw text — no bundle, no lexicon.
+    if GRAPHEME_READY_MODELS.contains(&model.id.as_str()) {
         return "ready".to_string();
     }
     if validated_g2p && cfg!(feature = "sherpa-g2p") {
@@ -273,10 +299,15 @@ mod tests {
             "blocked:g2p-unavailable"
         );
         // a still-published, still-unvalidated locale stays blocked
-        // (mt: the grapheme-voice verdict locale — bundle published,
-        // no validated allowlist row)
+        // (piper-lt: phoneme-class voice — bundle published, no
+        // validated allowlist row; coqui-mt left this class via the
+        // grapheme carve-out below)
         assert_eq!(
-            readiness_for(&model("coqui-mt-cv", "vits", "mt"), true, false),
+            readiness_for(
+                &model("piper-lt_LT-ingute-medium", "vits", "lt"),
+                true,
+                false
+            ),
             "blocked:bundle-not-validated"
         );
         // wave-3 flips read needs_bundle (fa fleet) — with the
@@ -318,10 +349,51 @@ mod tests {
             "blocked:no-bundle"
         );
 
+        // (grapheme-ready pins live in grapheme_ready_models_are_ready)
+
         // Chinese: own dict front-end
         assert_eq!(
             readiness_for(&model("vits-icefall-zh-x", "vits", "zh"), true, false),
             "ready"
+        );
+    }
+
+    /// #209: probe-confirmed grapheme voices are ready outright;
+    /// phoneme-class siblings in the same locales are not. The id
+    /// list is literal (not the const) so a typo'd const entry or a
+    /// registry rename fails here.
+    #[test]
+    fn grapheme_ready_models_are_ready() {
+        let expected = [
+            "coqui-bg-cv",
+            "coqui-et-cv",
+            "coqui-ga-cv",
+            "coqui-lt-cv",
+            "coqui-mt-cv",
+        ];
+        assert_eq!(GRAPHEME_READY_MODELS, expected.as_slice());
+        for id in expected {
+            assert_eq!(
+                readiness_for(&model(id, "vits", "bg"), true, false),
+                "ready",
+                "{id}"
+            );
+        }
+        assert_eq!(
+            readiness_for(
+                &model("piper-lt_LT-ingute-medium", "vits", "lt"),
+                true,
+                false
+            ),
+            "blocked:bundle-not-validated"
+        );
+        assert_eq!(
+            readiness_for(
+                &model("mimic3-vi_VN-vais1000_low", "vits", "vi"),
+                true,
+                false
+            ),
+            "blocked:bundle-not-validated"
         );
     }
 
@@ -450,7 +522,7 @@ mod tests {
                 continue;
             }
             // no-bundle: emitted only for deliberately-unlisted
-            // locales (hr/vi class, classification rule above) —
+            // locales (hr class, classification rule above) —
             // no registry fixture reaches it today (those rows
             // short-circuit on earlier checks), so exempt with cause
             if *value == "blocked:no-bundle" {
@@ -504,7 +576,7 @@ mod tests {
                 "expanded-manifest locale {l} missing"
             );
         }
-        for l in ["et", "ga", "lt", "mt", "yue", "ku", "bg", "tn"] {
+        for l in ["et", "ga", "lt", "mt", "yue", "ku", "bg", "tn", "vi"] {
             assert!(
                 PUBLISHED_BUNDLE_LOCALES.contains(&l),
                 "base-manifest locale {l} missing"
@@ -517,9 +589,9 @@ mod tests {
         // flipped locales answer through the allowlist now
         assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"is"));
         assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"hu"));
-        // hr/vi: published upstream but unusable by this front-end —
-        // deliberately NOT listed (provisioning would fail)
+        // hr: published upstream but unusable by this front-end —
+        // deliberately NOT listed (provisioning would fail). vi left
+        // the exclusion when re-probed phoneme-class (#209).
         assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"hr"));
-        assert!(!PUBLISHED_BUNDLE_LOCALES.contains(&"vi"));
     }
 }

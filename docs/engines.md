@@ -463,16 +463,18 @@ front-end drops them).
   fi), conjunction-linked tens (is/sr/sq/ar/sw), vigesimal systems
   (eu, ka), the Korean 만 grouping, the Nepali/Hindi/Urdu/Bengali
   लाख tier with lexicalized 20-99 compounds, and the Swahili
-  multiplier-after-noun order (mia mbili, elfu moja). The probe
-  verdicts for the remaining published bundles (et ga gu lt mt vi)
-  are grapheme voices — their character-token vocabularies read text
-  natively and no lexicon applies (voicegarden-lexicons#12); hr is
-  excluded on token shape (its voice's multi-char vocabulary symbols
-  cannot be addressed by a lexicon), and bg's bundle published in
-  v0.7.0 (49,115 entries) but the voice is grapheme-class, so it
-  stays rowless pending a per-voice shape probe. (The registry audit
-  rowed ku + tn only — both plausible phoneme voices, validated
-  flags still false pending bake-off.)
+  multiplier-after-noun order (mia mbili, elfu moja). The coqui
+  voices for et/ga/lt/mt/bg are probe-confirmed grapheme voices —
+  character-token vocabularies that read text natively on
+  sherpa-onnx 2.x (synthesis-verified; the catalogue reports them
+  `ready` outright, sherpa_catalog's grapheme carve-out). Their
+  piper/mimic3 siblings in the same locales (piper-lt-*, all vi
+  voices, mimic3-gu) are phoneme-class on token inspection — bundles
+  published, rows pending per-voice probes; hr is excluded on token
+  shape (its voice's multi-char vocabulary symbols cannot be
+  addressed by a lexicon). (The registry audit rowed ku + tn only —
+  both plausible phoneme voices, validated flags still false pending
+  bake-off.)
 - **Region-aware variant routing** (#100): a voice's registry country
   picks the phoneme variant it actually speaks — es_MX/es_AR →
   `spa-LatAm` (not Castilian), pt_PT → `por-PT` (not Brazilian),

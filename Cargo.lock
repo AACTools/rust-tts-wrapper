@@ -3033,9 +3033,9 @@ dependencies = [
 
 [[package]]
 name = "sherpa-onnx-models"
-version = "1.5.5"
+version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "beadfe08884cd493a11a538e134c3b4f29019011369f33fac91e32e349d99635"
+checksum = "f091735b9675e4dfb3c93e25cf8824344e71c1214f94265d3ab50f55fd65de47"
 dependencies = [
  "serde",
  "serde_json",

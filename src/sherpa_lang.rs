@@ -231,8 +231,9 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
     // (38,981 entries, carries førtito/hundre/millioner) — the base
     // no bundle is a 2,714-entry scrape (voicegarden-lexicons#5,
     // rust-tts-wrapper#108). hr/vi stay out: the coqui hr voice has
-    // multi-char <BOS> tokens the codepoints path cannot address, and
-    // vi is a grapheme voice (no lexicon applies — voicegarden audit).
+    // multi-char <BOS> tokens the codepoints path cannot address;
+    // vi voices re-probed phoneme-class (#209 — bundle published,
+    // row pending per-voice probe like bg/et/ga/gu/lt/mt).
     LangBundle {
         bcp47: "af",
         archive: Archive::Base,
@@ -326,8 +327,8 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
     // already speak. They stay rowless pending per-voice shape
     // probes. Also deliberately NOT rowed: hr (multi-char <BOS>
     // tokens panic the codepoints conversion — see sherpa_catalog),
-    // vi (grapheme voice), zh/yue (character voices; a zh row would
-    // hijack zh-* character voices with no per-voice probe).
+    // vi (phoneme-class on re-probe; row pending), zh/yue (character
+    // voices; a zh row would hijack zh-* character voices).
     LangBundle {
         bcp47: "tn",
         archive: Archive::Base,
@@ -380,9 +381,10 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
     // ── wave-3 locale flips (#92 wave 3, voicegarden v0.6.1):
     // all probe-validated (0 words dropped) with the locale-script
     // sentences; the folds live in the vocab ladder (ʱ strip, ɽ→ɾ,
-    // ᵑ→ŋ). vi/gu/ga/et/lt/mt/hr/bg are NOT here — probe-confirmed
-    // grapheme voices (character-token vocabularies, no lexicon
-    // applies; voicegarden-lexicons#12 verdicts + our vi probe).
+    // ᵑ→ŋ). et/ga/lt/mt/bg coqui voices are grapheme voices (see the
+    // ready carve-out in sherpa_catalog); vi/gu/piper-lt voices are
+    // phoneme-class on re-inspection — all NOT here pending
+    // per-voice probes (hr excluded on token shape, see catalog).
     LangBundle {
         bcp47: "fa",
         // BASE-manifest key (v0.6.1: base carries `fa`, expanded

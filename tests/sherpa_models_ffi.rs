@@ -165,6 +165,19 @@ fn catalogue_mms_fields_are_populated() {
             .is_some_and(|s| s > 0.0),
         "student filesize was null pre-1.5.5"
     );
+    // #210 (registry 1.5.6): dataset labels are not voice names, and
+    // junk quality segments fold into the display name.
+    let google = &registry["mimic3-af_ZA-google-low"];
+    assert_eq!(google["name"], "", "{google}");
+    assert!(
+        google["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("dataset: google")),
+        "{google}"
+    );
+    let harri = &registry["mimic3-fi_FI-harri-tapani"];
+    assert_eq!(harri["name"], "harri tapani", "{harri}");
+    assert_eq!(harri["quality"], "unknown", "{harri}");
 }
 
 /// A validated-flip locale: `needs_bundle` when the G2P front-end is
