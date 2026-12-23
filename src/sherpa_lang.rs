@@ -393,9 +393,10 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
     // all probe-validated (0 words dropped) with the locale-script
     // sentences; the folds live in the vocab ladder (ʱ strip, ɽ→ɾ,
     // ᵑ→ŋ). et/ga/lt/mt/bg coqui voices are grapheme voices (see the
-    // ready carve-out in sherpa_catalog); vi/gu/piper-lt voices are
-    // phoneme-class on re-inspection — all NOT here pending
-    // per-voice probes (hr excluded on token shape, see catalog).
+    // ready carve-out in sherpa_catalog); gu/piper-lt voices are
+    // phoneme-class on re-inspection — NOT here pending per-voice
+    // probes (vi joined the audit rows below after its re-probe;
+    // hr excluded on token shape, see catalog).
     LangBundle {
         bcp47: "fa",
         // BASE-manifest key (v0.6.1: base carries `fa`, expanded
