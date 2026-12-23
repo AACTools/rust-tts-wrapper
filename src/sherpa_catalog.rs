@@ -36,7 +36,7 @@ use crate::types::SherpaModelInfo;
 /// `blocked:no-bundle` so the installer never provisions a bundle the
 /// G2P path would reject (hr: multi-char <BOS> tokens panic the
 /// codepoints conversion). vi left the exclusion when its voices were
-/// re-probed phoneme-class (#209): bundle published, row pending.
+/// re-probed phoneme-class (#209) and rowed unvalidated (#215).
 const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
     // base manifest: the grapheme-voice verdict locales stay listed
     // (their bundles are real products; a voice-family flip is a
@@ -48,8 +48,8 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
     // (unvalidated) allowlist rows — listed so their voices report
     // blocked:bundle-not-validated, not blocked:no-bundle.
     "ku", "bg", "tn",
-    // vi: bundle published; voices re-probed phoneme-class (#209) —
-    // listed like the other published-but-rowless locales.
+    // vi: bundle published, voices re-probed phoneme-class (#209),
+    // rowed unvalidated (#215) — listed like ku/bg/tn above.
     "vi", // expanded-only, still unvalidated (no voices: he/ta)
     "he", "ta",
 ];

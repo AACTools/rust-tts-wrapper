@@ -129,12 +129,15 @@ make -C bindings/c test
 
 For non-English piper models whose language has a VoiceGarden bundle
 (validated locales like German, or published-but-unvalidated ones like
-Kurdish/Tswana — provisionable on request, labelled unverified by the
-caller), call once during model installation so the voice speaks
-offline on first use: `bool tts_provision_sherpa_g2p_bundle(const
-char *model_id)`. True = bundle present in the cache afterwards (the
-cache honors `VOICEGARDEN_LEXICON_DIR`; a miss downloads the bundle
-and verifies the manifest sha256). The registry export
+Kurdish/Tswana/Vietnamese — provisionable on request, labelled
+unverified by the caller), call once during model installation so the
+voice speaks offline on first use: `bool
+tts_provision_sherpa_g2p_bundle(const char *model_id)`. True = bundle
+present in the cache afterwards (the cache honors
+`VOICEGARDEN_LEXICON_DIR`; a miss downloads the bundle and verifies
+the manifest sha256). `bool tts_can_provision_sherpa_g2p_bundle(const
+char *model_id)` is the read-only twin (#215): true when a bundle row
+exists for the model's language, no network involved. The registry export
 (`tts_get_sherpa_models_json`) carries `g2p_enabled` per model for
 download-eligibility gating (snake_case → `g2pEnabled` in Swift's
 convertFromSnakeCase decoder).

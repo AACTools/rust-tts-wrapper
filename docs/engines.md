@@ -477,13 +477,13 @@ front-end drops them).
   character-token vocabularies that read text natively on
   sherpa-onnx 2.x (synthesis-verified; the catalogue reports them
   `ready` outright, sherpa_catalog's grapheme carve-out). Their
-  piper/mimic3 siblings in the same locales (piper-lt-*, all vi
-  voices, mimic3-gu) are phoneme-class on token inspection — bundles
-  published, rows pending per-voice probes; hr is excluded on token
-  shape (its voice's multi-char vocabulary symbols cannot be
-  addressed by a lexicon). (The registry audit rowed ku + tn only —
-  both plausible phoneme voices, validated flags still false pending
-  bake-off.)
+  piper/mimic3 siblings in the same locales (piper-lt-*, mimic3-gu)
+  are phoneme-class on token inspection — bundles published, rows
+  pending per-voice probes; hr is excluded on token shape (its
+  voice's multi-char vocabulary symbols cannot be addressed by a
+  lexicon). (The registry audit rowed ku + tn, and vi after its
+  voices synthesized end-to-end with the bundle — validated flags
+  still false pending bake-off.)
 - **Region-aware variant routing** (#100): a voice's registry country
   picks the phoneme variant it actually speaks — es_MX/es_AR →
   `spa-LatAm` (not Castilian), pt_PT → `por-PT` (not Brazilian),

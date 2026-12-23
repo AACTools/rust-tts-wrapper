@@ -97,7 +97,7 @@ impl ModelSource for SherpaModelSource {
                         // ready; without it the files exist but the
                         // voice cannot speak offline yet. The
                         // bundle-not-validated arm (#206) mirrors it
-                        // for published-but-unvalidated rows (ku/tn):
+                        // for published-but-unvalidated rows (ku/tn/vi):
                         // readiness still reports the block, but an
                         // installed+provisioned voice is Ready here.
                         #[cfg(feature = "sherpa-g2p")]
@@ -308,7 +308,7 @@ fn install_locked_with(
     // respect the catalogue's own verdict: deprecated / no-bundle /
     // g2p-unavailable entries are not installable through this API.
     // Exception (#206): published-but-unvalidated bundles install too
-    // when a provisionable row exists (ku/tn) — post-install bundle
+    // when a provisionable row exists (ku/tn/vi) — post-install bundle
     // provisioning below makes the voice speak; the caller labels it
     // unverified.
     let info = crate::sherpa_registry_info(model);

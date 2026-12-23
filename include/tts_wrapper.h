@@ -549,6 +549,20 @@ char *tts_get_sherpa_models_json(void);
 bool tts_provision_sherpa_g2p_bundle(const char *model_id);
 
 /**
+ * Read-only query (#215): can [`tts_provision_sherpa_g2p_bundle`]
+ * provision a bundle for this model? True when the model's language
+ * has a provisionable allowlist row (validated or
+ * published-but-unvalidated). No network, no state change — lets
+ * installers tell provisionable locales (ku/tn/vi) from rowless
+ * ones (et/ga/…) before offering a download.
+ *
+ * # Safety
+ *
+ * `model_id` must be a valid null-terminated C string or null.
+ */
+bool tts_can_provision_sherpa_g2p_bundle(const char *model_id);
+
+/**
  * The local-model catalogue as a JSON array (entries carry install
  * state + unified `availability`; `engine_id` null = every compiled-in
  * local engine). Caller frees with [`tts_free_string`]. An empty
