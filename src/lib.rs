@@ -1924,6 +1924,47 @@ pub extern "C" fn tts_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bo
     .unwrap_or(false)
 }
 
+/// Read-only query (#215): can [`tts_provision_sherpa_g2p_bundle`]
+/// provision a bundle for this model? True when the model's language
+/// has a provisionable allowlist row (validated or
+/// published-but-unvalidated). No network, no state change — lets
+/// installers tell provisionable locales (ku/tn/vi) from rowless
+/// ones (et/ga/…) before offering a download.
+///
+/// # Safety
+///
+/// `model_id` must be a valid null-terminated C string or null.
+#[no_mangle]
+pub extern "C" fn tts_can_provision_sherpa_g2p_bundle(model_id: *const c_char) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(all(feature = "sherpaonnx", feature = "sherpa-g2p")))]
+        {
+            let _ = model_id;
+            false
+        }
+        #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+        {
+            use std::ffi::CStr;
+            if model_id.is_null() {
+                return false;
+            }
+            // SAFETY: the caller passes a NUL-terminated C string.
+            let id = unsafe { CStr::from_ptr(model_id) }
+                .to_string_lossy()
+                .into_owned();
+            let Some((_, model)) = sherpa_onnx_models::models()
+                .iter()
+                .find(|(mid, _)| **mid == id)
+            else {
+                return false;
+            };
+            let info = sherpa_registry_info(model);
+            crate::sherpa_lang::provisionable_bundle_for_model(&info).is_some()
+        }
+    }))
+    .unwrap_or(false)
+}
+
 // ════════════════════════════════════════════════════════════════════
 // Engine-agnostic local-model management (#102 Phase 1)
 //

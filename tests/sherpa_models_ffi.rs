@@ -300,6 +300,35 @@ fn provision_fetches_the_german_bundle() {
     ));
 }
 
+/// #215: the read-only provisionability query mirrors the row —
+/// ku/tn/vi (rowed, unvalidated) and de (validated) are
+/// provisionable; et (published, rowless grapheme) and unknown ids
+/// are not. No network.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+#[test]
+fn can_provision_reports_row_presence() {
+    use rust_tts_wrapper::tts_can_provision_sherpa_g2p_bundle;
+    assert!(tts_can_provision_sherpa_g2p_bundle(
+        c"piper-ku_TR-berfin_renas-medium-int8".as_ptr()
+    ));
+    assert!(tts_can_provision_sherpa_g2p_bundle(
+        c"piper-vi_VN-vais1000-medium-int8".as_ptr()
+    ));
+    assert!(tts_can_provision_sherpa_g2p_bundle(
+        c"mimic3-tn_ZA-google-low".as_ptr()
+    ));
+    assert!(tts_can_provision_sherpa_g2p_bundle(
+        c"piper-de_DE-thorsten-medium".as_ptr()
+    ));
+    assert!(!tts_can_provision_sherpa_g2p_bundle(
+        c"coqui-et-cv".as_ptr()
+    ));
+    assert!(!tts_can_provision_sherpa_g2p_bundle(
+        c"does-not-exist".as_ptr()
+    ));
+    assert!(!tts_can_provision_sherpa_g2p_bundle(std::ptr::null()));
+}
+
 /// #206: published-but-unvalidated bundles (ku/tn allowlist rows)
 /// provision on request — the caller labels the voice unverified.
 #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
