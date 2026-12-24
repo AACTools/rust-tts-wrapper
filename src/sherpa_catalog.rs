@@ -548,6 +548,70 @@ mod tests {
         }
     }
 
+    /// The #209/#215 class, pinned registry-wide: a model labelled
+    /// `blocked:bundle-not-validated` must actually have a
+    /// provisionable bundle row (else installers refuse and
+    /// provisioners fail — the label promises a path that isn't
+    /// there), and an unvalidated row must classify exactly that
+    /// way. Grapheme-ready models must read `ready`. Adding a
+    /// locale to PUBLISHED_BUNDLE_LOCALES or a row without the
+    /// other half fails here.
+    #[test]
+    fn readiness_never_promises_a_missing_bundle() {
+        for (id, m) in sherpa_onnx_models::models() {
+            if !matches!(m.model_type.as_str(), "vits" | "unknown" | "") {
+                continue; // vits_readiness is the arm under test
+            }
+            let sha = m.sha256.as_deref().is_some_and(|s| !s.is_empty());
+            if m.url.is_empty() || !sha || m.deprecated {
+                continue; // earlier readiness_for arms decide these
+            }
+            let info = SherpaModelInfo {
+                id: id.clone(),
+                model_type: m.model_type.clone(),
+                engines: String::new(),
+                name: String::new(),
+                language: m
+                    .language
+                    .iter()
+                    .map(|l| SherpaLanguage {
+                        lang_code: l.lang_code.clone(),
+                        language_name: l.language_name.clone(),
+                        country: l.country.clone(),
+                    })
+                    .collect(),
+                sample_rate: m.sample_rate,
+                num_speakers: m.num_speakers,
+                quality: String::new(),
+                url: m.url.clone(),
+                compression: false,
+                filesize_mb: 0.0,
+                license: m.license.clone(),
+                license_url: String::new(),
+                voice_names: std::collections::BTreeMap::default(),
+            };
+            let readiness = readiness_for(&info, true, false);
+            let row = crate::sherpa_lang::provisionable_bundle_for_model(&info);
+            if readiness == "blocked:bundle-not-validated" {
+                assert!(
+                    row.is_some(),
+                    "{id}: bundle-not-validated but no provisionable row exists"
+                );
+            }
+            if let Some(row) = row {
+                if !row.validated && !is_grapheme_ready_model(id) {
+                    assert_eq!(
+                        readiness, "blocked:bundle-not-validated",
+                        "{id}: unvalidated row must classify bundle-not-validated"
+                    );
+                }
+            }
+            if is_grapheme_ready_model(id) {
+                assert_eq!(readiness, "ready", "{id}: grapheme-ready must read ready");
+            }
+        }
+    }
+
     /// Batch-2 flip spot-check (#92 wave 2): a flipped locale moves
     /// from no-bundle to needs_bundle (front-end compiled in) or
     /// blocked:g2p-unavailable (validated data, absent front-end —
