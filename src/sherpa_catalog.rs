@@ -61,13 +61,25 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
 /// locales (piper-lt-*, mimic3-vi-*, piper-vi-*) stay
 /// `blocked:bundle-not-validated`. Verified by synthesis
 /// 2026-12-18 (all five produce audio via the text path).
-const GRAPHEME_READY_MODELS: &[&str] = &[
+/// cantonese-yue-xiaomaiiwn (#215 follow-up) joins on the same
+/// evidence class: its archive carries its own lexicon+FST and it
+/// synthesizes via the text path — bundle never applies.
+pub(crate) const GRAPHEME_READY_MODELS: &[&str] = &[
     "coqui-bg-cv",
     "coqui-et-cv",
     "coqui-ga-cv",
     "coqui-lt-cv",
     "coqui-mt-cv",
+    "cantonese-yue-xiaomaiiwn",
 ];
+
+/// True for probe-confirmed grapheme voices (#209): they speak via
+/// the text path and must never be routed through bundle
+/// phonemization or compat-lexicon generation, even when their
+/// locale later gains a bundle row for phoneme siblings (lt).
+pub(crate) fn is_grapheme_ready_model(model_id: &str) -> bool {
+    GRAPHEME_READY_MODELS.contains(&model_id)
+}
 
 /// The catalog schema/semantics version surfaced as `catalogVersion`
 /// in `tts_get_sherpa_models_json` (#132). Bump when the readiness
@@ -370,6 +382,7 @@ mod tests {
             "coqui-ga-cv",
             "coqui-lt-cv",
             "coqui-mt-cv",
+            "cantonese-yue-xiaomaiiwn",
         ];
         assert_eq!(GRAPHEME_READY_MODELS, expected.as_slice());
         for id in expected {
@@ -532,6 +545,70 @@ mod tests {
                 seen.contains(&(*value).to_string()),
                 "{value} not reachable"
             );
+        }
+    }
+
+    /// The #209/#215 class, pinned registry-wide: a model labelled
+    /// `blocked:bundle-not-validated` must actually have a
+    /// provisionable bundle row (else installers refuse and
+    /// provisioners fail — the label promises a path that isn't
+    /// there), and an unvalidated row must classify exactly that
+    /// way. Grapheme-ready models must read `ready`. Adding a
+    /// locale to PUBLISHED_BUNDLE_LOCALES or a row without the
+    /// other half fails here.
+    #[test]
+    fn readiness_never_promises_a_missing_bundle() {
+        for (id, m) in sherpa_onnx_models::models() {
+            if !matches!(m.model_type.as_str(), "vits" | "unknown" | "") {
+                continue; // vits_readiness is the arm under test
+            }
+            let sha = m.sha256.as_deref().is_some_and(|s| !s.is_empty());
+            if m.url.is_empty() || !sha || m.deprecated {
+                continue; // earlier readiness_for arms decide these
+            }
+            let info = SherpaModelInfo {
+                id: id.clone(),
+                model_type: m.model_type.clone(),
+                engines: String::new(),
+                name: String::new(),
+                language: m
+                    .language
+                    .iter()
+                    .map(|l| SherpaLanguage {
+                        lang_code: l.lang_code.clone(),
+                        language_name: l.language_name.clone(),
+                        country: l.country.clone(),
+                    })
+                    .collect(),
+                sample_rate: m.sample_rate,
+                num_speakers: m.num_speakers,
+                quality: String::new(),
+                url: m.url.clone(),
+                compression: false,
+                filesize_mb: 0.0,
+                license: m.license.clone(),
+                license_url: String::new(),
+                voice_names: std::collections::BTreeMap::default(),
+            };
+            let readiness = readiness_for(&info, true, false);
+            let row = crate::sherpa_lang::provisionable_bundle_for_model(&info);
+            if readiness == "blocked:bundle-not-validated" {
+                assert!(
+                    row.is_some(),
+                    "{id}: bundle-not-validated but no provisionable row exists"
+                );
+            }
+            if let Some(row) = row {
+                if !row.validated && !is_grapheme_ready_model(id) {
+                    assert_eq!(
+                        readiness, "blocked:bundle-not-validated",
+                        "{id}: unvalidated row must classify bundle-not-validated"
+                    );
+                }
+            }
+            if is_grapheme_ready_model(id) {
+                assert_eq!(readiness, "ready", "{id}: grapheme-ready must read ready");
+            }
         }
     }
 

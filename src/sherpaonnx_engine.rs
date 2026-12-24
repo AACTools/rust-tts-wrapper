@@ -1954,6 +1954,12 @@ fn should_auto_generate_lexicon(model_type: &str, model_id_lower: &str) -> bool 
 /// allowlist row (the caller has the registry metadata; this fn stays
 /// pure for the registry test).
 fn should_compat_generate_lexicon(model_type: &str, model_id_lower: &str) -> bool {
+    // Grapheme-ready voices (#209) speak via the text path — a
+    // generated lexicon or phoneme codepoints would only hijack
+    // them (e.g. coqui-lt-cv once lt has a row for piper-lt).
+    if crate::sherpa_catalog::is_grapheme_ready_model(model_id_lower) {
+        return false;
+    }
     match model_type {
         "vits" | "unknown" | "" => {
             is_piper_or_github_model(model_id_lower)
@@ -4190,11 +4196,14 @@ mod tests {
     /// af cy eu hu is ka kk ko lb lv ml ne no sq sr uk batch-2,
     /// #92 wave 2: 395 → 483; ku+tn added unvalidated — activation
     /// keys on row presence, 560 → 564; vi rowed unvalidated (#215,
-    /// +10 models) → 574); the multilingual supertonic and every
-    /// other model do not. Resolution itself is pinned in
-    /// sherpa_lang's registry test; this pins the model-family half.
+    /// +10) → 574; lt/gu rowed unvalidated (assume-working policy:
+    /// piper-lt ×6 + mimic3-gu ×1; grapheme coqui-lt-cv stays
+    /// excluded via the grapheme gate) → 581); the multilingual
+    /// supertonic and every other model do not. Resolution itself
+    /// is pinned in sherpa_lang's registry test; this pins the
+    /// model-family half.
     /// batch-2 pin: review deliberately on registry bumps
-    const EXPECTED_COMPAT_ELIGIBLE: usize = 574;
+    const EXPECTED_COMPAT_ELIGIBLE: usize = 581;
 
     #[test]
     fn test_compat_gate_against_full_registry() {
@@ -4259,6 +4268,8 @@ mod tests {
                             | "ku"
                             | "tn"
                             | "vi"
+                            | "lt"
+                            | "gu"
                             | "ml"
                             | "ne"
                             | "no"

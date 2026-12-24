@@ -347,6 +347,27 @@ pub const LANG_BUNDLES: &[LangBundle] = &[
         region: None,
         validated: false,
     },
+    // lt/gu (#215 follow-up): published bundles, phoneme-class
+    // voices (token inventories inspected), synth-verified. Rowed
+    // unvalidated under the assume-working policy — provisionable +
+    // installable immediately, validated flips only after
+    // bake-off/ear-check evidence. Grapheme coqui-lt-cv is NOT
+    // affected: the grapheme ready carve-out answers first in the
+    // catalogue, and its text path never reaches phonemization.
+    LangBundle {
+        bcp47: "lt",
+        archive: Archive::Base,
+        key: "lt",
+        region: None,
+        validated: false,
+    },
+    LangBundle {
+        bcp47: "gu",
+        archive: Archive::Base,
+        key: "gu",
+        region: None,
+        validated: false,
+    },
     LangBundle {
         bcp47: "ml",
         archive: Archive::Base,
@@ -1103,6 +1124,8 @@ mod tests {
                                 | "ku"
                                 | "tn"
                                 | "vi"
+                                | "lt"
+                                | "gu"
                                 | "ml"
                                 | "ne"
                                 | "sq"
