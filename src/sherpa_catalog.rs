@@ -61,13 +61,25 @@ const PUBLISHED_BUNDLE_LOCALES: &[&str] = &[
 /// locales (piper-lt-*, mimic3-vi-*, piper-vi-*) stay
 /// `blocked:bundle-not-validated`. Verified by synthesis
 /// 2026-12-18 (all five produce audio via the text path).
-const GRAPHEME_READY_MODELS: &[&str] = &[
+/// cantonese-yue-xiaomaiiwn (#215 follow-up) joins on the same
+/// evidence class: its archive carries its own lexicon+FST and it
+/// synthesizes via the text path — bundle never applies.
+pub(crate) const GRAPHEME_READY_MODELS: &[&str] = &[
     "coqui-bg-cv",
     "coqui-et-cv",
     "coqui-ga-cv",
     "coqui-lt-cv",
     "coqui-mt-cv",
+    "cantonese-yue-xiaomaiiwn",
 ];
+
+/// True for probe-confirmed grapheme voices (#209): they speak via
+/// the text path and must never be routed through bundle
+/// phonemization or compat-lexicon generation, even when their
+/// locale later gains a bundle row for phoneme siblings (lt).
+pub(crate) fn is_grapheme_ready_model(model_id: &str) -> bool {
+    GRAPHEME_READY_MODELS.contains(&model_id)
+}
 
 /// The catalog schema/semantics version surfaced as `catalogVersion`
 /// in `tts_get_sherpa_models_json` (#132). Bump when the readiness
@@ -370,6 +382,7 @@ mod tests {
             "coqui-ga-cv",
             "coqui-lt-cv",
             "coqui-mt-cv",
+            "cantonese-yue-xiaomaiiwn",
         ];
         assert_eq!(GRAPHEME_READY_MODELS, expected.as_slice());
         for id in expected {
