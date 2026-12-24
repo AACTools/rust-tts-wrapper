@@ -430,6 +430,18 @@ const SOUND_EQUIV: &[(&str, &str)] = &[
     // lone modifiers (the fallback path emits them detached)
     ("\u{1D50}", "m"),
     ("\u{207F}", "n"),
+    // broad-IPA vowel/glide notations the Indic voices tokenize with
+    // their plain counterparts (wave-4 gu: the WikiPron gu bundle
+    // writes ɑ 2,068× and ɦ/ɭ ~300× each; mimic3-gu carries a/h/l —
+    // identity still wins for voices that carry ɑ/ɦ/ɭ themselves)
+    ("\u{0251}", "a"), // ɑ → a
+    ("\u{0266}", "h"), // ɦ (voiced glottal) → h
+    ("\u{026D}", "l"), // ɭ (retroflex lateral) → l
+    // voiced postalveolar fricative → its voiceless counterpart
+    // (wave-4 gu: mimic3-gu has no ʒ, so every d͡ʒ in the bundle
+    // failed the tie-split; d + ʃ degrades the affricate instead of
+    // dropping the word — voices carrying ʒ keep it via identity)
+    ("\u{0292}", "\u{0283}"), // ʒ → ʃ
 ];
 
 fn homoglyph_sub(s: &str) -> String {
@@ -466,7 +478,7 @@ fn sound_equiv_multi(vocab: &std::collections::HashSet<String>, sym: &str) -> Op
 
 /// A bundle phone symbol → model-token-sequence mapper driven entirely
 /// by the target vocabulary: no per-language tables. The ladder, per
-/// symbol (SHERPA_NONENGLISH_G2P_PLAN.md Phase 2, rules 1–9; every
+/// symbol (SHERPA_NONENGLISH_G2P_PLAN.md Phase 2, rules 1–10; every
 /// candidate validates against the vocabulary before emitting, segments
 /// resolve recursively, resolutions are memoized):
 ///
@@ -490,7 +502,17 @@ fn sound_equiv_multi(vocab: &std::collections::HashSet<String>, sym: &str) -> Op
 ///    mark; drop the marks and retry (`äː` → `a` `ː`);
 /// 8. character split as the last resort (`aʊ̯` → `a` `ʊ` after the
 ///    breve strip);
-/// 9. else `None` — unmappable (the caller skips the word / entry).
+/// 9. tone digits: bare ASCII digits are suprasegmental tone symbols
+///    in bundles that encode tone numerically (the vi bundle: `aː 2`,
+///    `t 3` — ~58k occurrences); a digit the vocabulary does not carry
+///    maps to nothing, exactly like a bare uncarried stress mark
+///    (voices that carry digits — piper-vi vais1000 — keep them via
+///    rule 1). Trailing tone digits / aspiration `ʰ` attached to a
+///    composite are dropped only after char-split fails, so a voice
+///    carrying `ʰ` still splits `tʰ` → `t` `ʰ` while a voice without
+///    it (piper-vi vivos) degrades `tʰ` → `t` instead of dropping
+///    the word (#220);
+/// 10. else `None` — unmappable (the caller skips the word / entry).
 ///
 /// Resolutions are memoized per symbol: a lexicon repeats symbols
 /// heavily (92,996 `g`s), and the ladder allocates.
@@ -522,8 +544,8 @@ impl VocabPhonemeMap {
 
     /// Map one bundle phone symbol to target-vocabulary tokens. `None` =
     /// unmappable; `Some(vec![])` = resolves to nothing (a stress mark
-    /// the vocabulary does not carry). Input is NFC-normalized first
-    /// (rule 1).
+    /// or tone digit the vocabulary does not carry). Input is
+    /// NFC-normalized first (rule 1).
     #[must_use]
     pub fn map_symbol(&mut self, sym: &str) -> Option<Vec<String>> {
         if let Some(cached) = self.cache.get(sym) {
@@ -604,6 +626,12 @@ impl VocabPhonemeMap {
             // nothing (identity above already handled the carried case)
             return Some(Vec::new());
         }
+        // rule 9 (bare): a tone digit (or lone aspiration modifier)
+        // the vocabulary does not carry → emit nothing, like a bare
+        // stress mark (identity already handled the carried case)
+        if chars.len() == 1 && (chars[0].is_ascii_digit() || chars[0] == '\u{02B0}') {
+            return Some(Vec::new());
+        }
         if chars.first().is_some_and(|c| STRESS_MARKS.contains(c)) {
             let mark = chars[0];
             let rest: String = chars[1..].iter().collect();
@@ -645,6 +673,22 @@ impl VocabPhonemeMap {
                 .all(|c| self.target_vocab.contains(&c.to_string()))
         {
             return Some(chars.iter().map(std::string::ToString::to_string).collect());
+        }
+        // rule 9 (trailing): drop a trailing tone digit / aspiration
+        // ʰ the vocabulary does not carry and re-resolve the base —
+        // only reached when char-split failed, and guarded on the
+        // digit/ʰ being uncarried, so voices carrying it keep it via
+        // identity/char-split above
+        if chars.len() > 1
+            && chars.last().is_some_and(|c| {
+                (c.is_ascii_digit() || *c == '\u{02B0}')
+                    && !self.target_vocab.contains(&c.to_string())
+            })
+        {
+            let base: String = chars[..chars.len() - 1].iter().collect();
+            if let Some(parts) = self.resolve_segment(&base) {
+                return Some(parts);
+            }
         }
         None
     }
@@ -1871,6 +1915,47 @@ mod tests {
             map.map_symbol("\u{02C8}a"),
             Some(vec!["\u{02C8}".to_string(), "a".to_string()])
         );
+    }
+
+    /// Tone digits / aspiration a vocabulary does not carry degrade
+    /// the symbol instead of dropping the word (#220: the vi bundle
+    /// encodes tone as digit symbols and aspirates as `ʰ`; the
+    /// vivos/25hours voices carry neither, vais1000 carries both).
+    /// Carried symbols are untouched (identity / char-split win).
+    #[test]
+    fn vocab_ladder_drops_uncarried_tone_digits_and_aspiration() {
+        // vivos-shaped vocabulary: no digits, no ʰ
+        let tokens = write_test_tokens(&["a", "t", "k", "h", "l", "i", "\u{02D0}"]);
+        let mut map = VocabPhonemeMap::for_language(&tokens).unwrap();
+        // bare tone digit → nothing (like a bare stress mark)
+        assert_eq!(map.map_symbol("2"), Some(Vec::new()));
+        assert_eq!(map.map_symbol("6"), Some(Vec::new()));
+        // trailing tone digit on a composite → base resolves alone
+        assert_eq!(map.map_symbol("a2").unwrap(), vec!["a"]);
+        assert_eq!(map.map_symbol("a\u{02D0}2").unwrap(), vec!["a", "\u{02D0}"]);
+        // aspiration the vocab lacks → plain consonant; lone ʰ → nothing
+        assert_eq!(map.map_symbol("t\u{02B0}").unwrap(), vec!["t"]);
+        assert_eq!(map.map_symbol("\u{02B0}"), Some(Vec::new()));
+        // wave-4 broad-IPA folds (gu bundle → mimic3-gu vocabulary)
+        assert_eq!(map.map_symbol("\u{0251}").unwrap(), vec!["a"]); // ɑ → a
+        assert_eq!(map.map_symbol("\u{0266}").unwrap(), vec!["h"]); // ɦ → h
+        assert_eq!(map.map_symbol("\u{026D}").unwrap(), vec!["l"]); // ɭ → l
+                                                                    // ʒ absent but ʃ carried: d͡ʒ tie-splits to d + ʃ (degraded
+                                                                    // affricate) instead of failing the word (#221)
+        let tokens = write_test_tokens(&["d", "\u{0283}"]);
+        let mut map = VocabPhonemeMap::for_language(&tokens).unwrap();
+        assert_eq!(
+            map.map_symbol("d\u{0361}\u{0292}").unwrap(),
+            vec!["d", "\u{0283}"]
+        );
+
+        // vais1000-shaped vocabulary: digits and ʰ carried → kept
+        let tokens = write_test_tokens(&["2", "a", "t", "\u{02B0}", "\u{0251}"]);
+        let mut map = VocabPhonemeMap::for_language(&tokens).unwrap();
+        assert_eq!(map.map_symbol("2").unwrap(), vec!["2"]);
+        assert_eq!(map.map_symbol("t\u{02B0}").unwrap(), vec!["t", "\u{02B0}"]);
+        // identity beats the sound-equivalence fold
+        assert_eq!(map.map_symbol("\u{0251}").unwrap(), vec!["\u{0251}"]);
     }
 
     /// A vocabulary carrying the tie-stripped whole (`pf` as a token)
