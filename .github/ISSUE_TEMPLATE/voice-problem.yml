@@ -1,0 +1,60 @@
+name: Voice problem
+description: A voice sounds wrong, drops words, produces no audio, or fails to install/provision. For catalogue-data-only errors (wrong name/size/language), we'll route it to sherpa-onnx-models for you — file here either way.
+title: "voice: <model-id> — <one-line summary>"
+labels: ["voice-problem"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please include the exact model id and example text — "sounds wrong" without a sample is hard to chase. Pure catalogue-data errors (wrong name, size, language code, missing model) are fixed in the [sherpa-onnx-models registry](https://github.com/AACTools/sherpa-onnx-tts-models) and pronunciation-data errors in [voicegarden-lexicons](https://github.com/AACTools/voicegarden-lexicons); file here regardless and we'll route it.
+  - type: input
+    id: model-id
+    attributes:
+      label: Model id
+      description: The catalogue id, exactly as shown (e.g. piper-vi_VN-vais1000-medium-int8, phonon-40m-de).
+      placeholder: "piper-vi_VN-vais1000-medium-int8"
+    validations:
+      required: true
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: What happened?
+      options:
+        - No audio at all (synthesis error / empty output)
+        - Garbled or wrong-language audio
+        - Words missing from the output
+        - Wrong pronunciation of specific words
+        - Numbers/dates wrong or missing
+        - Install or bundle provisioning failed
+        - Catalogue data wrong (name, size, language, missing model)
+        - Crash or hang
+        - Other (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example text you spoke
+      description: The exact input text. Add what you expected to hear vs what you actually heard.
+      placeholder: "Input: …\nExpected: …\nHeard: …"
+    validations:
+      required: true
+  - type: input
+    id: readiness
+    attributes:
+      label: Catalogue readiness (if known)
+      description: The `readiness` value from tts_get_sherpa_models_json, and the result of tts_can_provision_sherpa_g2p_bundle for this model if you called it.
+      placeholder: "blocked:bundle-not-validated / can_provision=true"
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS + architecture, app (e.g. VoiceGarden-SAPI 0.9.x), rust-tts-wrapper version.
+      placeholder: "Windows 11 x64, VoiceGarden-SAPI 0.9.2, wrapper 1.21.9 (NuGet)"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Anything else?
+      description: Log lines, error details (tts_get_last_error_detail_json), whether other voices in the same locale work, etc.
