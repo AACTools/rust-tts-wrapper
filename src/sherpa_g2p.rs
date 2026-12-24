@@ -233,6 +233,13 @@ pub fn normalizer_for(lang: &str) -> Box<dyn LangNormalizer> {
         "ur" => Box::new(UrduNormalizer),
         "bn" => Box::new(BengaliNormalizer),
         "sw" => Box::new(SwahiliNormalizer),
+        // audit batch (#218): published bundles rowed unvalidated;
+        // number rules land with the rows — digits no longer drop.
+        "ku" => Box::new(KurdishNormalizer),
+        "tn" => Box::new(TswanaNormalizer),
+        "vi" => Box::new(VietnameseNormalizer),
+        "lt" => Box::new(LithuanianNormalizer),
+        "gu" => Box::new(GujaratiNormalizer),
         _ => Box::new(IdentityNormalizer),
     }
 }
@@ -253,11 +260,14 @@ fn iso639_3_to_primary(tag: &str) -> String {
         ("fas", "fa"),
         ("fin", "fi"),
         ("fra", "fr"),
+        ("guj", "gu"),
         ("heb", "he"),
         ("hin", "hi"),
         ("ind", "id"),
         ("isl", "is"),
         ("ita", "it"),
+        ("kur", "ku"),
+        ("lit", "lt"),
         ("nld", "nl"),
         ("nob", "nb"),
         ("pol", "pl"),
@@ -270,8 +280,10 @@ fn iso639_3_to_primary(tag: &str) -> String {
         ("swe", "sv"),
         ("tam", "ta"),
         ("swa", "sw"),
+        ("tsn", "tn"),
         ("tur", "tr"),
         ("urd", "ur"),
+        ("vie", "vi"),
     ];
     T3_TO_T2
         .iter()
@@ -4100,6 +4112,608 @@ fn ne_integer(n: u64) -> Option<String> {
     Some(w.join(" "))
 }
 
+// ── Audit-batch locales (#218): ku/tn/vi/lt/gu ──────────────────
+// Number words grounded in the CLDR spellout rules (ku/gu) and
+// num2words/reference lists (vi/lt); tn forms cross-checked against
+// the bundle lexicon + published counting lists. All rows stay
+// validated=false pending bake-off; these normalizers only stop
+// the silent digit drop.
+
+fn ku_integer(n: u64) -> Option<String> {
+    const U: [&str; 10] = [
+        "sifir", "yek", "du", "sê", "çar", "pênc", "şeş", "heft", "heşt", "neh",
+    ];
+    const TEEN: [&str; 10] = [
+        "deh", "yazdeh", "duwazdeh", "sêzdeh", "çardeh", "pazdeh", "şazdeh", "hevdeh", "hejdeh",
+        "nozdeh",
+    ];
+    const TENS: [&str; 8] = [
+        "bîst", "sih", "çil", "pêncî", "şêst", "heftê", "heştê", "nod",
+    ];
+    fn tail(x: u64) -> String {
+        match x {
+            0..=9 => U[x as usize].to_string(),
+            10..=19 => TEEN[(x - 10) as usize].to_string(),
+            _ => {
+                let t = x / 10;
+                let u = x % 10;
+                if u == 0 {
+                    TENS[(t - 2) as usize].to_string()
+                } else {
+                    format!("{} û {}", TENS[(t - 2) as usize], U[u as usize])
+                }
+            }
+        }
+    }
+    fn u1000(x: u64) -> String {
+        let h = x / 100;
+        let r = x % 100;
+        let mut o = String::new();
+        if h == 1 {
+            o.push_str("sed");
+        } else if h > 1 {
+            o.push_str(U[h as usize]);
+            o.push_str(" sed");
+        }
+        if r > 0 {
+            if !o.is_empty() {
+                o.push_str(" û ");
+            }
+            o.push_str(&tail(r));
+        }
+        o
+    }
+    if n > 999_999_999 {
+        return None;
+    }
+    if n == 0 {
+        return Some("sifir".into());
+    }
+    let mut groups: Vec<String> = Vec::new();
+    let m = n / 1_000_000;
+    let rest = n % 1_000_000;
+    if m > 0 {
+        groups.push(format!("{} milyon", u1000(m)));
+    }
+    let t = rest / 1_000;
+    if t == 1 {
+        groups.push("hezar".into());
+    } else if t > 1 {
+        groups.push(format!("{} hezar", u1000(t)));
+    }
+    let r = rest % 1_000;
+    if r > 0 {
+        groups.push(u1000(r));
+    }
+    Some(groups.join(" û "))
+}
+
+fn vi_integer(n: u64) -> Option<String> {
+    const U: [&str; 10] = [
+        "không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín",
+    ];
+    // under-20 tail with the lăm (5) / mốt (1 after tens > 1) variants
+    fn tail(x: u64) -> String {
+        match x {
+            0..=9 => U[x as usize].to_string(),
+            10..=19 => {
+                let u = x % 10;
+                if u == 0 {
+                    "mười".to_string()
+                } else if u == 5 {
+                    "mười lăm".to_string()
+                } else {
+                    format!("mười {}", U[u as usize])
+                }
+            }
+            _ => {
+                let t = x / 10;
+                let u = x % 10;
+                let tens = format!("{} mươi", U[t as usize]);
+                match u {
+                    0 => tens,
+                    1 => format!("{tens} mốt"),
+                    5 => format!("{tens} lăm"),
+                    _ => format!("{tens} {}", U[u as usize]),
+                }
+            }
+        }
+    }
+    fn u1000(x: u64, higher: bool) -> String {
+        let h = x / 100;
+        let r = x % 100;
+        let mut parts: Vec<String> = Vec::new();
+        if h > 0 {
+            parts.push(U[h as usize].to_string());
+            parts.push("trăm".to_string());
+        } else if higher && r > 0 {
+            parts.push("không trăm".to_string());
+        }
+        if r > 0 {
+            if r < 10 && (h > 0 || higher) {
+                parts.push("lẻ".to_string());
+            }
+            parts.push(tail(r));
+        }
+        parts.join(" ")
+    }
+    if n > 999_999_999 {
+        return None;
+    }
+    if n == 0 {
+        return Some("không".into());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let trieu = n / 1_000_000;
+    let rest = n % 1_000_000;
+    if trieu > 0 {
+        parts.push(format!("{} triệu", u1000(trieu, false)));
+    }
+    let nghin = rest / 1_000;
+    if nghin > 0 {
+        parts.push(format!("{} nghìn", u1000(nghin, trieu > 0)));
+    }
+    let r = rest % 1_000;
+    if r > 0 {
+        parts.push(u1000(r, trieu > 0 || nghin > 0));
+    }
+    Some(parts.join(" "))
+}
+
+fn lt_integer(n: u64) -> Option<String> {
+    const U: [&str; 10] = [
+        "nulis", "vienas", "du", "trys", "keturi", "penki", "šeši", "septyni", "aštuoni", "devyni",
+    ];
+    const TEEN: [&str; 10] = [
+        "dešimt",
+        "vienuolika",
+        "dvylika",
+        "trylika",
+        "keturiolika",
+        "penkiolika",
+        "šešiolika",
+        "septyniolika",
+        "aštuoniolika",
+        "devyniolika",
+    ];
+    const TENS: [&str; 8] = [
+        "dvidešimt",
+        "trisdešimt",
+        "keturiasdešimt",
+        "penkiasdešimt",
+        "šešiasdešimt",
+        "septyniasdešimt",
+        "aštuoniasdešimt",
+        "devyniasdešimt",
+    ];
+    fn tail(x: u64) -> String {
+        match x {
+            0..=9 => U[x as usize].to_string(),
+            10..=19 => TEEN[(x - 10) as usize].to_string(),
+            _ => {
+                let t = x / 10;
+                let u = x % 10;
+                if u == 0 {
+                    TENS[(t - 2) as usize].to_string()
+                } else {
+                    format!("{} {}", TENS[(t - 2) as usize], U[u as usize])
+                }
+            }
+        }
+    }
+    fn u1000(x: u64) -> String {
+        let h = x / 100;
+        let r = x % 100;
+        let mut parts: Vec<String> = Vec::new();
+        if h == 1 {
+            parts.push("šimtas".to_string());
+        } else if h > 1 {
+            parts.push(U[h as usize].to_string());
+            parts.push("šimtai".to_string());
+        }
+        if r > 0 {
+            parts.push(tail(r));
+        }
+        parts.join(" ")
+    }
+    // scale-word agreement: singular after 1-final (except 11),
+    // genitive plural after 11-19-style endings, nominative plural
+    // elsewhere (12 tūkstančių, 2 tūkstančiai, 21 tūkstantis).
+    fn scale(count: u64, sing: &str, nom_pl: &str, gen_pl: &str) -> String {
+        // genitive plural after 0-final and 11-19-final counts
+        // (20000 tūkstančių, ne 21 tūkstantis, 2 tūkstančiai)
+        if count.is_multiple_of(10) || count % 100 == 11 || (12..=19).contains(&(count % 100)) {
+            gen_pl.to_string()
+        } else if count % 10 == 1 {
+            sing.to_string()
+        } else {
+            nom_pl.to_string()
+        }
+    }
+    if n > 999_999_999 {
+        return None;
+    }
+    if n == 0 {
+        return Some("nulis".into());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let m = n / 1_000_000;
+    let rest = n % 1_000_000;
+    if m > 0 {
+        parts.push(u1000(m));
+        parts.push(scale(m, "milijonas", "milijonai", "milijonų"));
+    }
+    let t = rest / 1_000;
+    if t > 0 {
+        if t > 1 {
+            parts.push(u1000(t));
+        }
+        parts.push(scale(t, "tūkstantis", "tūkstančiai", "tūkstančių"));
+    }
+    let r = rest % 1_000;
+    if r > 0 {
+        parts.push(u1000(r));
+    }
+    Some(parts.join(" "))
+}
+
+const GU_U: [&str; 10] = [
+    "શૂન્ય",
+    "એક",
+    "બે",
+    "ત્રણ",
+    "ચાર",
+    "પાંચ",
+    "છ",
+    "સાત",
+    "આઠ",
+    "નવ",
+];
+const GU_TEEN: [&str; 10] = [
+    "દસ",
+    "અગિયાર",
+    "બાર",
+    "તેર",
+    "ચૌદ",
+    "પંદર",
+    "સોળ",
+    "સત્તર",
+    "અઢાર",
+    "ઓગણીસ",
+];
+const GU_C: [&str; 80] = [
+    "વીસ",
+    "એકવીસ",
+    "બાવીસ",
+    "તેવીસ",
+    "ચોવીસ",
+    "પચ્ચીસ",
+    "છવીસ",
+    "સત્તાવીસ",
+    "અઠ્ઠાવીસ",
+    "ઓગણત્રીસ",
+    "ત્રીસ",
+    "એકત્રીસ",
+    "બત્રીસ",
+    "તેત્રીસ",
+    "ચોત્રીસ",
+    "પાંત્રીસ",
+    "છત્રીસ",
+    "સાડત્રીસ",
+    "આડત્રીસ",
+    "ઓગણચાલીસ",
+    "ચાલીસ",
+    "એકતાલીસ",
+    "બેતાલીસ",
+    "તેતાલીસ",
+    "ચુંમાલીસ",
+    "પિસ્તાલીસ",
+    "છેતાલીસ",
+    "સુડતાલીસ",
+    "અડતાલીસ",
+    "ઓગણપચાસ",
+    "પચાસ",
+    "એકાવન",
+    "બાવન",
+    "ત્રેપન",
+    "ચોપન",
+    "પંચાવન",
+    "છપ્પન",
+    "સત્તાવન",
+    "અઠ્ઠાવન",
+    "ઓગણસાઠ",
+    "સાઠ",
+    "એકસઠ",
+    "બાસઠ",
+    "ત્રેસઠ",
+    "ચોસઠ",
+    "પાંસઠ",
+    "છાસઠ",
+    "સડસઠ",
+    "અડસઠ",
+    "ઓગણસિત્તેર",
+    "સિત્તેર",
+    "એકોતેર",
+    "બોતેર",
+    "તોતેર",
+    "ચુમોતેર",
+    "પંચોતેર",
+    "છોતેર",
+    "સિત્યોતેર",
+    "અઠ્યોતેર",
+    "ઓગણએંસી",
+    "એંસી",
+    "એક્યાસી",
+    "બ્યાસી",
+    "ત્યાસી",
+    "ચોર્યાસી",
+    "પંચાસી",
+    "છ્યાસી",
+    "સિત્યાસી",
+    "અઠ્યાસી",
+    "નેવ્યાસી",
+    "નેવું",
+    "એકાણું",
+    "બાણું",
+    "ત્રાણું",
+    "ચોરાણું",
+    "પંચાણું",
+    "છન્નું",
+    "સત્તાણું",
+    "અઠ્ઠાણું",
+    "નવાણું",
+];
+
+fn gu_integer(n: u64) -> Option<String> {
+    // 20-99 are lexicalized single words (CLDR gu spellout-cardinal)
+    fn tail(x: u64) -> String {
+        match x {
+            0..=9 => GU_U[x as usize].to_string(),
+            10..=19 => GU_TEEN[(x - 10) as usize].to_string(),
+            _ => GU_C[(x - 20) as usize].to_string(),
+        }
+    }
+    fn u1000(x: u64) -> String {
+        let h = x / 100;
+        let r = x % 100;
+        let mut o = String::new();
+        if h == 1 {
+            o.push_str("એક સો");
+        } else if h > 1 {
+            o.push_str(GU_U[h as usize]);
+            o.push_str(" સો");
+        }
+        if r > 0 {
+            if !o.is_empty() {
+                o.push(' ');
+            }
+            o.push_str(&tail(r));
+        }
+        o
+    }
+    let under1000 = |x: u64| -> String {
+        if x < 100 {
+            tail(x)
+        } else {
+            u1000(x)
+        }
+    };
+    if n > 999_999_999 {
+        return None;
+    }
+    if n == 0 {
+        return Some(GU_U[0].into());
+    }
+    let mut w: Vec<String> = Vec::new();
+    let crore = n / 10_000_000;
+    let rest = n % 10_000_000;
+    if crore > 0 {
+        w.push(tail(crore));
+        w.push("કરોડ".into());
+    }
+    let lakh = rest / 100_000;
+    let rest = rest % 100_000;
+    if lakh > 0 {
+        w.push(under1000(lakh));
+        w.push("લાખ".into());
+    }
+    if rest >= 1_000 {
+        let t = rest / 1_000;
+        if t == 1 {
+            w.push("એક હજાર".into());
+        } else {
+            w.push(u1000(t));
+            w.push("હજાર".into());
+        }
+    }
+    let r = rest % 1_000;
+    if r > 0 {
+        w.push(u1000(r));
+    }
+    Some(w.join(" "))
+}
+
+batch1_normalizer!(
+    KurdishNormalizer,
+    "ku",
+    Batch1Spec {
+        integer: ku_integer,
+        decimal_word: "bêhnok",
+        digits: ["sifir", "yek", "du", "sê", "çar", "pênc", "şeş", "heft", "heşt", "neh"],
+        dot_thousands: false,
+    }
+);
+batch1_normalizer!(
+    VietnameseNormalizer,
+    "vi",
+    Batch1Spec {
+        integer: vi_integer,
+        decimal_word: "phẩy",
+        digits: [
+            "không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín",
+        ],
+        dot_thousands: true,
+    }
+);
+batch1_normalizer!(
+    LithuanianNormalizer,
+    "lt",
+    Batch1Spec {
+        integer: lt_integer,
+        decimal_word: "kablelis",
+        digits: [
+            "nulis", "vienas", "du", "trys", "keturi", "penki", "šeši", "septyni", "aštuoni",
+            "devyni",
+        ],
+        dot_thousands: true,
+    }
+);
+batch1_normalizer!(
+    GujaratiNormalizer,
+    "gu",
+    Batch1Spec {
+        integer: gu_integer,
+        decimal_word: "દશાંશ",
+        digits: [
+            "શૂન્ય",
+            "એક",
+            "બે",
+            "ત્રણ",
+            "ચાર",
+            "પાંચ",
+            "છ",
+            "સાત",
+            "આઠ",
+            "નવ"
+        ],
+        dot_thousands: false,
+    }
+);
+
+/// Tswana: hand-rolled (no batch1 spec fits — thousands take a
+/// `tse` linker; separator/decimal shapes stay unhandled → drop,
+/// as today. 0 = lefela per published counting lists.)
+struct TswanaNormalizer;
+
+impl LangNormalizer for TswanaNormalizer {
+    fn lang(&self) -> &'static str {
+        "tn"
+    }
+    fn normalize_numeric(&self, core: &str) -> Option<String> {
+        if core.is_empty() || core.chars().any(|c| !c.is_ascii_digit()) {
+            return None;
+        }
+        tn_integer(core.parse::<u64>().ok()?)
+    }
+}
+
+fn tn_integer(n: u64) -> Option<String> {
+    const U: [&str; 10] = [
+        "lefela", "nngwe", "pedi", "tharo", "nne", "tlhano", "thataro", "supa", "robedi",
+        "robongwe",
+    ];
+    // concord forms after the masome/makgolo linkers (a + unit)
+    const CONCORD: [&str; 8] = [
+        "mabedi",
+        "mararo",
+        "mane",
+        "matlhano",
+        "marataro",
+        "masupa",
+        "marobedi",
+        "marobongwe",
+    ];
+    // bo-concord junction units after "le" (attested pattern:
+    // lesome le bongwe; concord table above is the a-linker form)
+    const BO: [&str; 10] = [
+        "",
+        "bongwe",
+        "bobedi",
+        "boraro",
+        "bone",
+        "botlhano",
+        "borataro",
+        "bosupa",
+        "borobedi",
+        "borobongwe",
+    ];
+    fn tail(x: u64) -> String {
+        match x {
+            0..=9 => U[x as usize].to_string(),
+            10..=19 => {
+                let u = x % 10;
+                if u == 0 {
+                    "lesome".to_string()
+                } else {
+                    format!("lesome le {}", BO[u as usize])
+                }
+            }
+            _ => {
+                let t = x / 10;
+                let u = x % 10;
+                let tens = if t == 1 {
+                    "lesome".to_string()
+                } else {
+                    format!("masome a {}", CONCORD[(t - 2) as usize])
+                };
+                if u == 0 {
+                    tens
+                } else {
+                    format!("{tens} le {}", BO[u as usize])
+                }
+            }
+        }
+    }
+    fn u1000(x: u64) -> String {
+        let h = x / 100;
+        let r = x % 100;
+        let mut parts: Vec<String> = Vec::new();
+        if h == 1 {
+            parts.push("lekgolo".to_string());
+        } else if h > 1 {
+            parts.push(format!("makgolo a {}", CONCORD[(h - 2) as usize]));
+        }
+        if r > 0 {
+            if h > 0 {
+                parts.push("le".to_string());
+                // single-digit remainders take the bo-concord junction
+                // form (lekgolo le bongwe), like teens/tens remainders
+                if r < 10 {
+                    parts.push(BO[r as usize].to_string());
+                    return parts.join(" ");
+                }
+            }
+            parts.push(tail(r));
+        }
+        parts.join(" ")
+    }
+    if n > 999_999 {
+        return None; // ≥1e6 tier unverified
+    }
+    if n == 0 {
+        return Some("lefela".into());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let t = n / 1_000;
+    let rest = n % 1_000;
+    if t == 1 {
+        parts.push("sekete".to_string());
+    } else if t > 1 {
+        parts.push(format!("dikete tse {}", u1000(t)));
+    }
+    if rest > 0 {
+        if t > 0 {
+            parts.push("le".to_string());
+        }
+        if rest < 10 && t > 0 {
+            parts.push(BO[rest as usize].to_string());
+        } else {
+            parts.push(u1000(rest));
+        }
+    }
+    Some(parts.join(" "))
+}
+
 fn no_integer(n: u64) -> Option<String> {
     const U: [&str; 10] = [
         "null", "én", "to", "tre", "fire", "fem", "seks", "sju", "åtte", "ni",
@@ -7207,9 +7821,20 @@ mod tests {
         assert_eq!(normalizer_for("por").lang(), "pt");
         assert_eq!(normalizer_for("it").lang(), "it");
         assert_eq!(normalizer_for("ita").lang(), "it");
-        // still-unhandled → identity (Kurdish: no data anywhere)
-        assert_eq!(normalizer_for("ku").lang(), "", "unhandled → identity");
-        assert!(normalizer_for("ku").normalize_numeric("42").is_none());
+        // audit-batch locales route to their normalizers (#218);
+        // a still-unhandled language stays identity
+        assert_eq!(normalizer_for("ku").lang(), "ku");
+        assert_eq!(normalizer_for("kur").lang(), "ku", "corpus-tag kur routes");
+        assert_eq!(normalizer_for("tn").lang(), "tn");
+        assert_eq!(normalizer_for("tsn").lang(), "tn", "corpus-tag tsn routes");
+        assert_eq!(normalizer_for("vi").lang(), "vi");
+        assert_eq!(normalizer_for("vie").lang(), "vi", "corpus-tag vie routes");
+        assert_eq!(normalizer_for("lt").lang(), "lt");
+        assert_eq!(normalizer_for("lit").lang(), "lt", "corpus-tag lit routes");
+        assert_eq!(normalizer_for("gu").lang(), "gu");
+        assert_eq!(normalizer_for("guj").lang(), "gu", "corpus-tag guj routes");
+        assert_eq!(normalizer_for("zz").lang(), "", "unhandled → identity");
+        assert!(normalizer_for("zz").normalize_numeric("42").is_none());
     }
 
     #[test]
@@ -7454,6 +8079,88 @@ mod tests {
         assert_eq!(f("2000"), "to tusen");
         assert_eq!(f("2005"), "to tusen og fem");
         assert_eq!(f("42000"), "førtito tusen");
+    }
+
+    /// Audit-batch locales (#218): ku/tn/vi/lt/gu number rules —
+    /// forms grounded in CLDR spellout (ku/gu), num2words (vi/lt),
+    /// and published counting lists + bundle lexicon (tn).
+    #[test]
+    fn audit_locale_digit_normalizers() {
+        // Kurdish (Kurmanji): fused teens, û connectors, bêhnok decimal
+        let f = |t: &str| KurdishNormalizer.normalize_numeric(t).expect("in range");
+        assert_eq!(f("0"), "sifir");
+        assert_eq!(f("11"), "yazdeh");
+        assert_eq!(f("21"), "bîst û yek");
+        assert_eq!(f("42"), "çil û du");
+        assert_eq!(f("100"), "sed");
+        assert_eq!(f("101"), "sed û yek");
+        assert_eq!(f("200"), "du sed");
+        assert_eq!(f("1000"), "hezar");
+        assert_eq!(f("1001"), "hezar û yek");
+        assert_eq!(f("12345"), "duwazdeh hezar û sê sed û çil û pênc");
+        assert_eq!(f("1,5"), "yek bêhnok pênc");
+        assert!(KurdishNormalizer.normalize_numeric("1.5").is_none());
+        // Vietnamese: mốt/lăm variants, lẻ after hundreds, nghìn/triệu groups
+        let f = |t: &str| VietnameseNormalizer.normalize_numeric(t).expect("in range");
+        assert_eq!(f("15"), "mười lăm");
+        assert_eq!(f("21"), "hai mươi mốt");
+        assert_eq!(f("42"), "bốn mươi hai");
+        assert_eq!(f("101"), "một trăm lẻ một");
+        assert_eq!(f("110"), "một trăm mười");
+        assert_eq!(f("1000"), "một nghìn");
+        assert_eq!(f("12345"), "mười hai nghìn ba trăm bốn mươi lăm");
+        assert_eq!(f("1000000"), "một triệu");
+        assert_eq!(f("1,5"), "một phẩy năm");
+        assert_eq!(f("1.000"), "một nghìn");
+        assert!(VietnameseNormalizer.normalize_numeric("1.5").is_none());
+        // Lithuanian: fused teens/tens, šimtas/tūkstančiai agreement, kablelis
+        let f = |t: &str| LithuanianNormalizer.normalize_numeric(t).expect("in range");
+        assert_eq!(f("11"), "vienuolika");
+        assert_eq!(f("21"), "dvidešimt vienas");
+        assert_eq!(f("42"), "keturiasdešimt du");
+        assert_eq!(f("100"), "šimtas");
+        assert_eq!(f("200"), "du šimtai");
+        assert_eq!(f("1000"), "tūkstantis");
+        assert_eq!(f("2000"), "du tūkstančiai");
+        assert_eq!(f("11000"), "vienuolika tūkstančių");
+        assert_eq!(f("21000"), "dvidešimt vienas tūkstantis");
+        assert_eq!(f("1,5"), "vienas kablelis penki");
+        assert_eq!(f("1.000"), "tūkstantis");
+        assert!(LithuanianNormalizer.normalize_numeric("1.5").is_none());
+        // Gujarati: lexicalized 20-99, lakh/crore tiers, દશાંશ decimal
+        let f = |t: &str| GujaratiNormalizer.normalize_numeric(t).expect("in range");
+        assert_eq!(f("42"), "બેતાલીસ");
+        assert_eq!(f("99"), "નવાણું");
+        assert_eq!(f("100"), "એક સો");
+        assert_eq!(f("200"), "બે સો");
+        assert_eq!(f("1000"), "એક હજાર");
+        assert_eq!(f("100000"), "એક લાખ");
+        assert_eq!(f("142000"), "એક લાખ બેતાલીસ હજાર");
+        assert_eq!(f("10000000"), "એક કરોડ");
+        assert_eq!(f("1,5"), "એક દશાંશ પાંચ");
+        assert!(GujaratiNormalizer.normalize_numeric("1.5").is_none());
+        // Tswana: additive teens, masome/makgolo concord, sekete tier;
+        // 0 and separator forms stay unhandled (drop, as today)
+        let f = |t: &str| TswanaNormalizer.normalize_numeric(t).expect("in range");
+        assert_eq!(f("0"), "lefela");
+        assert_eq!(f("1"), "nngwe");
+        assert_eq!(f("6"), "thataro");
+        assert_eq!(f("11"), "lesome le bongwe");
+        assert_eq!(f("20"), "masome a mabedi");
+        assert_eq!(f("42"), "masome a mane le bobedi");
+        assert_eq!(f("26"), "masome a mabedi le borataro");
+        assert_eq!(f("100"), "lekgolo");
+        assert_eq!(f("101"), "lekgolo le bongwe");
+        assert_eq!(f("1001"), "sekete le bongwe");
+        assert_eq!(f("200"), "makgolo a mabedi");
+        assert_eq!(f("1000"), "sekete");
+        assert_eq!(f("2000"), "dikete tse pedi");
+        assert_eq!(
+            f("12345"),
+            "dikete tse lesome le bobedi le makgolo a mararo le masome a mane le botlhano"
+        );
+        assert!(TswanaNormalizer.normalize_numeric("1,5").is_none());
+        assert!(TswanaNormalizer.normalize_numeric("1000000").is_none());
     }
 
     #[test]
