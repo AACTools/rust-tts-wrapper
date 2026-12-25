@@ -514,7 +514,7 @@ front-end drops them).
   Voice, Qwen, ElevenLabs) is covered in
   [voice-cloning.md](voice-cloning.md).
 
-### Native eSpeak NG (GPL build)
+### Native eSpeak NG (optional build)
 
 Enable `--features espeak-ng` on Linux, macOS, or Windows to link
 `espeak-ng-rs` directly. This feature is off by default, and **the
@@ -522,8 +522,10 @@ prebuilt release artifacts do not include it** (the shared libraries,
 the NuGet package and the XCFramework are built without it). To use it,
 build from source or rebuild the package you consume with the feature
 enabled (e.g. `cargo build --features sapi,cloud,sherpaonnx,cloning,espeak-ng`
-before `dotnet pack`); the resulting distribution is a GPL combined
-work. Distribute the combined build under GPL-3.0-or-later terms. See the
+before `dotnet pack`). Since 0.4.0 the `espeak-ng-rs` library itself is
+MIT OR Apache-2.0; the eSpeak NG voice data remains GPL-3.0-or-later and
+is loaded separately at runtime (not embedded by this feature), so its
+terms apply to distributions that ship the data. See the
 [optional engine license notes](third-party-licenses.md) before distributing
 a wrapper library or downstream application built with this feature.
 
@@ -551,9 +553,9 @@ ESPEAK_TEST_DATA=/path/to/espeak-ng-data \
   cargo test --locked --no-default-features --features espeak-ng --test espeak_native -- --include-ignored
 ~~~
 
-The dependency is pinned to the tested source revision from
-[eSpeak upstream PR #53](https://github.com/eugenehp/espeak-ng-rs/pull/53)
-until the sample-position API is released.
+The dependency is the crates.io `espeak-ng` 0.4.0, which released
+[eSpeak upstream PR #53](https://github.com/eugenehp/espeak-ng-rs/pull/53)'s
+sample-position word-event API (previously consumed via a fork pin).
 
 ### Google Translate TTS (experimental)
 

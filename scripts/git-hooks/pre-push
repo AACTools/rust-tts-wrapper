@@ -27,7 +27,7 @@ COMBOS=(
     "floravox"
     "pocket-timing"
     "phonon"              # pure-Rust ptts runtime — no external lib
-    "espeak-ng"           # pure-Rust eSpeak NG port (GPL build, opt-in)
+    "espeak-ng"           # pure-Rust eSpeak NG port (opt-in; library MIT/Apache-2.0)
     "omnivoice-local"     # #151: links the dev stub (scripts/dev-stubs)
                           # so the combo runs without a locally built
                           # runtime — CI builds the real one; catching

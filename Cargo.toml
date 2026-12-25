@@ -175,8 +175,8 @@ cloning = [
 ]
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-# Pin upstream PR #53 until its sample-accurate word events are released.
-espeak-ng = { git = "https://github.com/willwade/espeak-ng-rs.git", rev = "33c168719b42fdd0e554939ec51f32b43138bc57", default-features = false, optional = true }
+# Upstream PR #53 (sample-accurate word events) shipped in 0.4.0.
+espeak-ng = { version = "0.4.0", default-features = false, optional = true }
 
 [dependencies]
 reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"], default-features = false, optional = true }

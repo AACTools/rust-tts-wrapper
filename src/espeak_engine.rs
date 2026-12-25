@@ -128,14 +128,17 @@ fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
 }
 
 fn usable_events(text: &str, samples: usize, events: &[WordEvent]) -> bool {
-    // Upstream pairs spoken words with source spans by index. If text expands
-    // to several spoken words (notably numbers), use the estimated path.
+    // Spans are tracked per source token: a token expanding to several
+    // spoken words (numbers, abbreviations) collapses into one event
+    // carrying the token's span and text, so numeric text keeps native
+    // timings. The sequence + slice-equality checks below are the real
+    // gate — any expansion whose event text is not the source slice
+    // falls back to the estimated path.
     let source_words = text.split_whitespace().filter_map(|token| {
         let word = token.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '\'');
         (!word.is_empty()).then_some(word)
     });
     !events.is_empty()
-        && !text.chars().any(char::is_numeric)
         && events
             .iter()
             .map(|event| event.text.as_str())
