@@ -51,7 +51,7 @@ required-features = ["sherpaonnx"]
 # (feature + target_os).
 default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
-# Native eSpeak. Distribute builds with this feature under GPL-3.0-or-later.
+# Native eSpeak (library MIT OR Apache-2.0; voice data GPL-3.0-or-later, loaded separately).
 espeak-ng = ["dep:espeak-ng"]
 # Undocumented Google Translate consumer endpoint.
 googletrans = ["cloud"]

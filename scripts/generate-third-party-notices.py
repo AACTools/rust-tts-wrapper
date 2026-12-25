@@ -9,10 +9,10 @@ Inventory of every licence that must travel with the shipped binaries:
   2. Every Rust crate in the dependency graph — read from
      ``cargo metadata --locked --all-features`` so the inventory is the
      union of every feature combination (a superset of anything any
-     release leg links; issue #143's lock pins the versions). The optional
-     native eSpeak crate (library MIT OR Apache-2.0; its separately
-     distributed voice data is GPL-3.0-or-later) is only listed for the
-     separately distributed native build.
+     release leg links; issue #143's lock pins the versions). The native
+     eSpeak crate (library MIT OR Apache-2.0; its separately distributed
+     voice data is GPL-3.0-or-later) ships in the standard desktop
+     artifacts and is listed like every other crate.
 
 Licence texts live in ``scripts/licences/<SPDX-ID>.txt`` (extracted
 from the crates themselves, not retyped). Compound SPDX expressions
@@ -171,7 +171,7 @@ def main() -> int:
     parser.add_argument(
         "--include-gpl-espeak",
         action="store_true",
-        help="Include native eSpeak notices (native build only; library MIT OR Apache-2.0, data GPL-3.0-or-later)",
+        help="Deprecated no-op (kept for compatibility): the native eSpeak library is MIT OR Apache-2.0, ships in standard artifacts, and is always listed",
     )
     args = parser.parse_args()
     meta = subprocess.run(
@@ -196,9 +196,9 @@ def main() -> int:
         print(f"cargo metadata failed: {meta.stderr}", file=sys.stderr)
         return 1
     packages = json.loads(meta.stdout)["packages"]
-    if not args.include_gpl_espeak:
-        # The published release matrix never enables the native eSpeak feature.
-        packages = [package for package in packages if package["name"] != "espeak-ng"]
+    # The native eSpeak library ships in the standard desktop artifacts
+    # (MIT OR Apache-2.0) and is always listed; --include-gpl-espeak is a
+    # deprecated no-op kept so older commands keep working.
 
     # (license expression, name, version, repo) sorted by expression
     entries = sorted(
