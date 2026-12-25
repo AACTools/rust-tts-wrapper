@@ -563,6 +563,40 @@ bool tts_provision_sherpa_g2p_bundle(const char *model_id);
 bool tts_can_provision_sherpa_g2p_bundle(const char *model_id);
 
 /**
+ * Provision the upstream eSpeak NG base data (voice dictionaries
+ * and phoneme tables) into the lexicon cache, verified against the
+ * release SHA256SUMS. The data is GPL-3.0-or-later and loaded
+ * separately — never embedded in the binary. After this returns
+ * true, the native `espeak-ng` engine works without a `dataPath`
+ * credential. Idempotent: a stamp-verified copy is reused.
+ *
+ * # Safety
+ * No pointers; safe to call from any thread (network + disk I/O).
+ */
+bool tts_provision_espeak_data(void);
+
+/**
+ * Is eSpeak base data with a provision stamp already present in
+ * the lexicon cache? No network, no state change. (Hand-placed
+ * data without a stamp is usable by the engine but does not count
+ * as provisioned.)
+ */
+bool tts_espeak_data_provisioned(void);
+
+/**
+ * Provision a voicegarden-lexicons bundle by its exact bundle key
+ * (`"en"`, `"gu"`, `"eng-US"`, …), trying the base manifest then
+ * the expanded one. For consumers (e.g. the native eSpeak engine's
+ * lexicon-dict overlay) that need a bundle without a sherpa model
+ * to key off. Downloads and sha256-verifies on a cache miss.
+ *
+ * # Safety
+ *
+ * `key` must be a valid null-terminated C string or null.
+ */
+bool tts_provision_lexicon_bundle(const char *key);
+
+/**
  * The local-model catalogue as a JSON array (entries carry install
  * state + unified `availability`; `engine_id` null = every compiled-in
  * local engine). Caller frees with [`tts_free_string`]. An empty
