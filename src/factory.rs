@@ -565,7 +565,7 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
     ))]
     engines.push(EngineDescriptor {
         id: "espeak-ng".into(),
-        name: "eSpeak NG (native GPL)".into(),
+        name: "eSpeak NG (native)".into(),
         needs_credentials: false,
         credential_keys_json: r#"["dataPath"]"#.into(),
     });

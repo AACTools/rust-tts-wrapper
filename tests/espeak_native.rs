@@ -166,6 +166,17 @@ fn native_word_events_align_with_pcm_and_ssml_falls_back() {
         )
         .unwrap();
     assert_eq!(estimated, vec![true, true]);
+
+    // Numeric tokens keep native timings: 0.4.0 tracked spans collapse
+    // an expansion into one event per source token.
+    let numeric = "Room 3 costs 3.14 dollars.";
+    let (_, timings) = engine
+        .synth_with_boundaries(numeric, None, 1.0, 1.0, 1.0)
+        .unwrap();
+    assert_eq!(timings.len(), 5);
+    assert!(timings.iter().all(|word| !word.estimated));
+    let texts: Vec<&str> = timings.iter().map(|word| word.text.as_str()).collect();
+    assert_eq!(texts, vec!["Room", "3", "costs", "3.14", "dollars"]);
 }
 
 #[test]

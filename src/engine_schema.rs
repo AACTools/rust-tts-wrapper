@@ -360,7 +360,7 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
         "espeak-ng" => Some((
             vec![SetupField::directory("dataPath", "eSpeak NG data directory")],
             EngineCapabilityInfo::new(true, true, true, true, true, true, false, false)
-                .note("Native GPL build; audio streams when timing callbacks are absent"),
+                .note("Native build; audio streams when timing callbacks are absent"),
         )),
 
         // ── Local model engines ──────────────────────────────────────
