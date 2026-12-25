@@ -517,17 +517,16 @@ front-end drops them).
 ### Native eSpeak NG (optional build)
 
 Enable `--features espeak-ng` on Linux, macOS, or Windows to link
-`espeak-ng-rs` directly. This feature is off by default, and **the
-prebuilt release artifacts do not include it** (the shared libraries,
-the NuGet package and the XCFramework are built without it). To use it,
-build from source or rebuild the package you consume with the feature
-enabled (e.g. `cargo build --features sapi,cloud,sherpaonnx,cloning,espeak-ng`
-before `dotnet pack`). Since 0.4.0 the `espeak-ng-rs` library itself is
-MIT OR Apache-2.0; the eSpeak NG voice data remains GPL-3.0-or-later and
-is loaded separately at runtime (not embedded by this feature), so its
-terms apply to distributions that ship the data. See the
-[optional engine license notes](third-party-licenses.md) before distributing
-a wrapper library or downstream application built with this feature.
+`espeak-ng-rs` directly. The feature is off by default in Cargo, but the
+standard release artifacts include it on desktop targets (the shared
+libraries, the NuGet package, and the macOS slices of the XCFramework;
+it is unavailable on Android/iOS). Since 0.4.0 the `espeak-ng-rs` library
+itself is MIT OR Apache-2.0; the eSpeak NG voice data remains
+GPL-3.0-or-later and is loaded separately at runtime (not embedded by
+this feature), so its terms apply to distributions that ship the data.
+See the [optional engine license notes](third-party-licenses.md) before
+distributing a wrapper library or downstream application built with this
+feature.
 
 Create the `espeak-ng` engine with `{"dataPath":"/path/to/espeak-ng-data"}`.
 If omitted, the library looks for voice data using `ESPEAK_DATA_PATH` and its
