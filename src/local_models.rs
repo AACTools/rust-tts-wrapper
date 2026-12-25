@@ -445,7 +445,8 @@ pub fn find_source(
     feature = "floravox",
     feature = "omnivoice-local",
     feature = "phonon",
-    feature = "qwen3-local"
+    feature = "qwen3-local",
+    feature = "espeak-ng"
 ))]
 pub(crate) mod install {
     use super::{CancelFn, InstallError, ProgressFn};

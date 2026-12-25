@@ -111,6 +111,11 @@ pub mod error_codes;
     feature = "espeak-ng",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+mod espeak_data;
+#[cfg(all(
+    feature = "espeak-ng",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod espeak_engine;
 #[cfg(any(feature = "espeak-ng", feature = "googletrans"))]
 mod estimated_pcm;
@@ -1960,6 +1965,147 @@ pub extern "C" fn tts_can_provision_sherpa_g2p_bundle(model_id: *const c_char) -
             };
             let info = sherpa_registry_info(model);
             crate::sherpa_lang::provisionable_bundle_for_model(&info).is_some()
+        }
+    }))
+    .unwrap_or(false)
+}
+
+/// Provision the upstream eSpeak NG base data (voice dictionaries
+/// and phoneme tables) into the lexicon cache, verified against the
+/// release SHA256SUMS. The data is GPL-3.0-or-later and loaded
+/// separately — never embedded in the binary. After this returns
+/// true, the native `espeak-ng` engine works without a `dataPath`
+/// credential. Idempotent: a stamp-verified copy is reused.
+///
+/// # Safety
+/// No pointers; safe to call from any thread (network + disk I/O).
+#[no_mangle]
+pub extern "C" fn tts_provision_espeak_data() -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(all(
+            feature = "espeak-ng",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        )))]
+        {
+            set_error_detail(ErrorDetail::new(
+                TtsErrorCode::EngineNotAvailable,
+                Some("espeak-ng"),
+                None,
+                "eSpeak data provisioning requires the espeak-ng feature",
+            ));
+            false
+        }
+        #[cfg(all(
+            feature = "espeak-ng",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        {
+            match crate::espeak_data::provision_base_data() {
+                Ok(dir) => {
+                    eprintln!("sherpa: eSpeak NG data provisioned at {}", dir.display());
+                    true
+                }
+                Err(e) => {
+                    set_error_detail(ErrorDetail::new(
+                        TtsErrorCode::NetworkError,
+                        Some("espeak-ng"),
+                        None,
+                        format!("provisioning eSpeak data: {e}").as_str(),
+                    ));
+                    false
+                }
+            }
+        }
+    }))
+    .unwrap_or(false)
+}
+
+/// Is eSpeak base data with a provision stamp already present in
+/// the lexicon cache? No network, no state change. (Hand-placed
+/// data without a stamp is usable by the engine but does not count
+/// as provisioned.)
+#[no_mangle]
+pub extern "C" fn tts_espeak_data_provisioned() -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(all(
+            feature = "espeak-ng",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        )))]
+        {
+            false
+        }
+        #[cfg(all(
+            feature = "espeak-ng",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        {
+            crate::espeak_data::base_data_stamp_present()
+        }
+    }))
+    .unwrap_or(false)
+}
+
+/// Provision a voicegarden-lexicons bundle by its exact bundle key
+/// (`"en"`, `"gu"`, `"eng-US"`, …), trying the base manifest then
+/// the expanded one. For consumers (e.g. the native eSpeak engine's
+/// lexicon-dict overlay) that need a bundle without a sherpa model
+/// to key off. Downloads and sha256-verifies on a cache miss.
+///
+/// # Safety
+///
+/// `key` must be a valid null-terminated C string or null.
+#[no_mangle]
+pub extern "C" fn tts_provision_lexicon_bundle(key: *const c_char) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(all(feature = "sherpaonnx", feature = "sherpa-g2p")))]
+        {
+            let _ = key;
+            set_error_detail(ErrorDetail::new(
+                TtsErrorCode::EngineNotAvailable,
+                Some("sherpa-g2p"),
+                None,
+                "lexicon bundle provisioning requires the sherpaonnx and \
+                 sherpa-g2p features",
+            ));
+            false
+        }
+        #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+        {
+            use std::ffi::CStr;
+            if key.is_null() {
+                set_error_detail(ErrorDetail::new(
+                    TtsErrorCode::InvalidConfiguration,
+                    Some("sherpa-g2p"),
+                    None,
+                    "key must be a valid C string",
+                ));
+                return false;
+            }
+            // SAFETY: the caller passes a NUL-terminated C string.
+            let key = unsafe { CStr::from_ptr(key) }
+                .to_string_lossy()
+                .into_owned();
+            match crate::sherpa_g2p::provision_bundle(crate::sherpa_lang::Archive::Base, &key)
+                .or_else(|_| {
+                    crate::sherpa_g2p::provision_bundle(crate::sherpa_lang::Archive::Expanded, &key)
+                }) {
+                Ok(dir) => {
+                    eprintln!(
+                        "sherpa: lexicon bundle '{key}' provisioned at {}",
+                        dir.display()
+                    );
+                    true
+                }
+                Err(e) => {
+                    set_error_detail(ErrorDetail::new(
+                        TtsErrorCode::NetworkError,
+                        Some("sherpa-g2p"),
+                        None,
+                        format!("provisioning lexicon bundle '{key}': {e}").as_str(),
+                    ));
+                    false
+                }
+            }
         }
     }))
     .unwrap_or(false)

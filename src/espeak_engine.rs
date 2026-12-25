@@ -18,8 +18,17 @@ pub(crate) struct EspeakEngine {
 
 impl EspeakEngine {
     pub(crate) fn new(data_path: Option<PathBuf>) -> TtsResult<Self> {
-        let mut data_path =
-            data_path.unwrap_or_else(|| PathBuf::from(espeak_ng::translate::default_data_dir()));
+        let mut data_path = data_path.unwrap_or_else(|| {
+            // Precedence: explicit credential (handled by caller) >
+            // ESPEAK_DATA_PATH env (upstream's own override, honored
+            // by default_data_dir) > wrapper-provisioned base data >
+            // library search (exe/cwd-relative, per-user, system).
+            if std::env::var_os("ESPEAK_DATA_PATH").is_some() {
+                return PathBuf::from(espeak_ng::translate::default_data_dir());
+            }
+            crate::espeak_data::provisioned_base_dir()
+                .unwrap_or_else(|| PathBuf::from(espeak_ng::translate::default_data_dir()))
+        });
         if !data_path.join("lang").is_dir() && data_path.join("espeak-ng-data/lang").is_dir() {
             data_path.push("espeak-ng-data");
         }
@@ -59,6 +68,11 @@ impl EspeakEngine {
             })
             .transpose()?;
         let language = chosen.map_or("en", |entry| entry.language.as_str());
+        // voicegarden-lexicon dictsource overlay (no-op without a
+        // provisioned `<key>_list` bundle): compiled against this
+        // data dir's phoneme table and served ahead of the bundled
+        // dictionary via the engine VFS.
+        crate::espeak_data::ensure_lexicon_dict_overlay(&self.data_path, language);
         let markup = text.trim_start().starts_with("<speak");
         let prosody = if markup {
             espeak_ng::translate::ssml::document_prosody(text).unwrap_or_default()

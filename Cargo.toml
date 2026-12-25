@@ -52,7 +52,12 @@ required-features = ["sherpaonnx"]
 default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
 # Native eSpeak (library MIT OR Apache-2.0; voice data GPL-3.0-or-later, loaded separately).
-espeak-ng = ["dep:espeak-ng"]
+# The installer dep family powers base-data provisioning (ureq download,
+# tar.gz extract, sha256 verify) reusing local_models::install.
+espeak-ng = [
+  "dep:espeak-ng",
+  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+]
 # Undocumented Google Translate consumer endpoint.
 googletrans = ["cloud"]
 # cloud-core: the pure provider shapes shared by native + wasm (config,

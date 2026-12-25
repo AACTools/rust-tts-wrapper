@@ -141,3 +141,26 @@ exists for the model's language, no network involved. The registry export
 (`tts_get_sherpa_models_json`) carries `g2p_enabled` per model for
 download-eligibility gating (snake_case → `g2pEnabled` in Swift's
 convertFromSnakeCase decoder).
+
+### eSpeak data + lexicon bundles (`tts_provision_espeak_data`, `tts_espeak_data_provisioned`, `tts_provision_lexicon_bundle`)
+
+The native `espeak-ng` engine needs voice data (dictionaries +
+phoneme tables; GPL-3.0-or-later, loaded separately, never embedded).
+Call `bool tts_provision_espeak_data()` once during setup to download
+the upstream release data set into the lexicon cache
+(`<cache>/espeak-ng-data/`, sha256-verified against the release
+`SHA256SUMS`; idempotent via stamp). Afterwards the engine works
+with no `dataPath` credential; `bool tts_espeak_data_provisioned()`
+reports whether the verified copy is present. A `dataPath`
+credential (or a system/user data dir found by the library's own
+search) still takes precedence when supplied.
+
+`bool tts_provision_lexicon_bundle(const char *key)` provisions a
+voicegarden-lexicons bundle by exact bundle key (`"en"`, `"gu"`, …)
+without needing a sherpa model id — for the native engine's lexicon
+overlay: when a provisioned bundle ships an espeak dictsource
+wordlist (`<key>_list`, voicegarden-lexicons#19), the engine
+compiles it against the base data's phoneme table on first use for
+that language and overlays the resulting dictionary (cached in the
+bundle dir). Without a `_list`, the upstream dictionary is used
+unchanged.

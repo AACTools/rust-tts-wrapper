@@ -529,10 +529,31 @@ distributing a wrapper library or downstream application built with this
 feature.
 
 Create the `espeak-ng` engine with `{"dataPath":"/path/to/espeak-ng-data"}`.
-If omitted, the library looks for voice data using `ESPEAK_DATA_PATH` and its
-usual data directory search. The feature links the synthesizer, and the voice
-data is installed separately. Voice IDs are relative voice-file paths.
-Gender is unknown when the voice data does not specify it.
+If omitted, resolution is: `ESPEAK_DATA_PATH` environment variable,
+then wrapper-provisioned base data (below), then the library's own data
+directory search (exe/cwd-relative, per-user dir, system install).
+Voice IDs are relative voice-file paths. Gender is unknown when
+the voice data does not specify it.
+
+Base data provisioning: call `tts_provision_espeak_data()` once during
+setup to download the upstream eSpeak NG data set (dictionaries + phoneme
+tables, ~14 MB) into the lexicon cache (`<cache>/espeak-ng-data/`),
+sha256-verified against the release `SHA256SUMS`. The data stays a
+separate runtime asset under GPL-3.0-or-later terms; it is never embedded
+in the binary. `tts_espeak_data_provisioned()` reports whether the
+verified copy is present.
+
+Lexicon dictionary overlay: when a provisioned voicegarden-lexicons
+bundle ships an espeak dictsource wordlist (`<key>_list`,
+voicegarden-lexicons#19), the first synthesis in that language compiles
+it against the base data's phoneme table and overlays the result on the
+bundled dictionary (compiled bytes cached in the bundle dir, keyed by a
+list+rules+phoneme-tables stamp). Provision such a bundle by key with
+`tts_provision_lexicon_bundle("gu")` (or via the usual sherpa bundle
+provisioning). Compile or lookup failures fall back to the upstream
+dictionary silently (one log line per language; once an overlay has
+registered successfully in a process it stays in effect for that
+process — VFS registrations are append-only).
 
 Rate, pitch, volume, WAV, and raw PCM are supported. Audio-only callbacks
 stream as the library renders clauses where upstream supports incremental
@@ -549,7 +570,8 @@ Run the local integration suite with installed voice data:
 
 ~~~sh
 ESPEAK_TEST_DATA=/path/to/espeak-ng-data \
-  cargo test --locked --no-default-features --features espeak-ng --test espeak_native -- --include-ignored
+  cargo test --locked --no-default-features --features espeak-ng \
+    --test espeak_native --test espeak_lexicon -- --include-ignored
 ~~~
 
 The dependency is the crates.io `espeak-ng` 0.4.0, which released
