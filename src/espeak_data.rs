@@ -362,12 +362,15 @@ fn bundle_key_candidates(language: &str) -> Vec<String> {
 /// The bundle dir + key providing `<key>_list` for this voice
 /// language, when a provisioned bundle carries one.
 fn find_list_bundle(cache: &Path, language: &str) -> Option<(String, PathBuf)> {
-    bundle_key_candidates(language).into_iter().find_map(|key| {
-        let dir = cache.join(&key);
-        dir.join(format!("{key}_list"))
-            .is_file()
-            .then_some((key, dir))
-    })
+    bundle_key_candidates(language)
+        .into_iter()
+        .filter(|key| safe_token(key))
+        .find_map(|key| {
+            let dir = cache.join(&key);
+            dir.join(format!("{key}_list"))
+                .is_file()
+                .then_some((key, dir))
+        })
 }
 
 /// `espeak_code` for `key` from a cached lexicon manifest, when the
@@ -434,15 +437,154 @@ fn stamp_of(parts: &[&[u8]]) -> String {
     format!("{hash:016x}")
 }
 
-/// Compile `<code>_list` (+ optional rules) from `bundle_dir`
-/// against the base data at `data_dir`. Staging copies rename the
-/// bundle's `<key>_list` to the eSpeak dictionary code when they
-/// differ (`en-GB` bundle → `en` dict).
+/// Dictsource tags to try for upstream `<code>_rules`, best first:
+/// the provisioned data's version when it looks like a C eSpeak NG
+/// tag (the espeak-ng-rs data version `0.4.0` will 404 there and
+/// fall through), then the current C release. Rules DSL compat
+/// across these is high; a 404 simply moves to the next candidate.
+fn rules_tag_candidates(stamp_version: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(v) = stamp_version {
+        out.push(v.to_string());
+    }
+    if !out.iter().any(|t| t == FALLBACK_RULES_TAG) {
+        out.push(FALLBACK_RULES_TAG.to_string());
+    }
+    out
+}
+
+const FALLBACK_RULES_TAG: &str = "1.52.0";
+
+/// Where obtained rules bytes came from — anything but `Bundled`
+/// is a cache/download copy that gets evicted if a compile fails
+/// on it, so a transient bad download cannot poison the feature
+/// permanently.
+#[derive(Debug, PartialEq, Eq)]
+enum RulesSource {
+    Bundled,
+    Persisted,
+    Cached,
+    Downloaded,
+}
+
+/// Is this plausibly a dictsource rules body (vs an empty body or
+/// an HTML error page served with HTTP 200 by a proxy/captive
+/// portal)? Rules files are text DSL starting with comments or
+/// directives — never `<`.
+fn plausible_rules(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b != b'<')
+}
+
+/// A token safe to splice into URLs and cache paths: short ASCII
+/// alphanumerics, hyphens, and dots (version tags like `1.52.0`),
+/// never starting with a dot and never containing `..`. Voice
+/// languages, manifest `espeak_code`s, and stamp versions are
+/// data-file content — an authority (or accident) containing
+/// `../` must not traverse.
+fn safe_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && !s.starts_with('.')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// Bytes for `<code>_rules`, required for any overlay compile:
+/// a list-only dictionary makes eSpeak letter-spell every
+/// out-of-list word (measured: repeated fallback phonemes, ~3×
+/// duration — voicegarden-lexicons#19 Q1). Sources, in order:
+/// bundle-provided `<key>_rules` (future-proofing; lexicons does
+/// not ship GPL rules), the copy persisted beside the compiled
+/// dict cache in the bundle dir, the cache beside the base data
+/// (`<data_dir>/<code>_rules`), or a fresh download of the
+/// upstream dictsource file pinned by tag. Implausible bodies
+/// (empty/HTML) are rejected and cache copies evicted. Any
+/// failure fails the overlay — upstream dictionary stays.
+fn obtain_rules_bytes(
+    bundle_dir: &Path,
+    key: &str,
+    data_dir: &Path,
+    code: &str,
+) -> Result<(Vec<u8>, RulesSource), String> {
+    let bundled = bundle_dir.join(format!("{key}_rules"));
+    if let Ok(bytes) = std::fs::read(&bundled) {
+        if plausible_rules(&bytes) {
+            return Ok((bytes, RulesSource::Bundled));
+        }
+    }
+    let persisted = bundle_dir.join(format!("{code}_rules.downloaded"));
+    if let Ok(bytes) = std::fs::read(&persisted) {
+        if plausible_rules(&bytes) {
+            return Ok((bytes, RulesSource::Persisted));
+        }
+        std::fs::remove_file(&persisted).ok();
+    }
+    let cache_file = data_dir.join(format!("{code}_rules"));
+    if let Ok(bytes) = std::fs::read(&cache_file) {
+        if plausible_rules(&bytes) {
+            return Ok((bytes, RulesSource::Cached));
+        }
+        std::fs::remove_file(&cache_file).ok();
+    }
+    let stamp_version = read_stamp(data_dir).map(|(v, _)| v);
+    let mut last_err = String::new();
+    for tag in rules_tag_candidates(stamp_version.as_deref()) {
+        if !safe_token(&tag) {
+            last_err = format!("unsafe tag '{tag}'");
+            continue;
+        }
+        let url = format!(
+            "https://raw.githubusercontent.com/espeak-ng/espeak-ng/{tag}/dictsource/{code}_rules"
+        );
+        match fetch_bytes(&url) {
+            Ok(bytes) if plausible_rules(&bytes) => {
+                let _ = write_atomic(&cache_file, &bytes);
+                let _ = write_atomic(&persisted, &bytes);
+                return Ok((bytes, RulesSource::Downloaded));
+            }
+            Ok(_) => last_err = format!("{url}: empty/implausible body"),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!(
+        "no rules available for '{code}' (download failed: {last_err})"
+    ))
+}
+
+/// Evict non-bundle rules caches (data-dir + bundle-persisted) so
+/// the next attempt re-downloads instead of re-trusting a body a
+/// compile just choked on.
+fn evict_rules_caches(bundle_dir: &Path, data_dir: &Path, code: &str) {
+    let _ = std::fs::remove_file(data_dir.join(format!("{code}_rules")));
+    let _ = std::fs::remove_file(bundle_dir.join(format!("{code}_rules.downloaded")));
+}
+
+/// Whole-body GET into memory (rules files are ≤ a few hundred KB).
+fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    UreqFetcher
+        .get_range(url, 0, &mut |chunk| {
+            buf.extend_from_slice(chunk);
+            Ok(())
+        })
+        .map_err(|e| format!("GET {url}: {e}"))?;
+    Ok(buf)
+}
+
+/// Compile `<code>_list` + `rules_bytes` from `bundle_dir` against
+/// the base data at `data_dir`. Staging copies rename the bundle's
+/// `<key>_list` to the eSpeak dictionary code when they differ
+/// (`en-GB` bundle → `en` dict).
 fn compile_lexicon_dict(
     data_dir: &Path,
     bundle_dir: &Path,
     key: &str,
     code: &str,
+    rules_bytes: &[u8],
 ) -> Result<Vec<u8>, String> {
     use espeak_ng::dictionary::compile::compile_dictionary;
     use espeak_ng::dictionary::transpose::TransposeConfig;
@@ -468,10 +610,8 @@ fn compile_lexicon_dict(
             &bundle_dir.join(format!("{key}_list")),
             &format!("{code}_list"),
         )?;
-        let rules = bundle_dir.join(format!("{key}_rules"));
-        if rules.is_file() {
-            staged(&rules, &format!("{code}_rules"))?;
-        }
+        std::fs::write(staging.join(format!("{code}_rules")), rules_bytes)
+            .map_err(|e| format!("stage rules: {e}"))?;
         let mut phdata =
             PhonemeData::load(data_dir).map_err(|e| format!("load phoneme data: {e}"))?;
         // No table for this language → fail the overlay (the upstream
@@ -499,6 +639,9 @@ fn compile_lexicon_dict(
 /// upstream dictionary.
 pub(crate) fn ensure_lexicon_dict_overlay(data_dir: &Path, voice_language: &str) {
     let code = primary_subtag(voice_language);
+    if !safe_token(&code) {
+        return; // unusable as a dict code / path component: no overlay
+    }
     {
         let failed = failed_set();
         if let Some(at) = failed.get(&code) {
@@ -536,15 +679,28 @@ fn overlay_inner(data_dir: &Path, voice_language: &str, code: &str) -> Result<()
     let Some((key, bundle_dir)) = find_list_bundle(&cache, voice_language) else {
         return Ok(()); // no lexicon dictsource provisioned: upstream dict
     };
-    let espeak_code = manifest_espeak_code(&cache, &key).unwrap_or_else(|| code.to_string());
+    let espeak_code = manifest_espeak_code(&cache, &key)
+        .filter(|c| safe_token(c))
+        .unwrap_or_else(|| code.to_string());
     let vfs_path = data_dir.join(format!("{espeak_code}_dict"));
 
     // Fast path: files unchanged since this process registered the
     // overlay (metadata-only check — no phondata re-read per call).
+    // The meta key covers every input that can change the compiled
+    // dict: bundle list + bundle rules, cached/downloaded rules,
+    // phondata.
     let list_path = bundle_dir.join(format!("{key}_list"));
     let rules_path = bundle_dir.join(format!("{key}_rules"));
+    let cached_rules_path = data_dir.join(format!("{espeak_code}_rules"));
+    let persisted_rules_path = bundle_dir.join(format!("{espeak_code}_rules.downloaded"));
     let phondata_path = data_dir.join("phondata");
-    let meta = meta_key(&[&list_path, &rules_path, &phondata_path]);
+    let meta = meta_key(&[
+        &list_path,
+        &rules_path,
+        &cached_rules_path,
+        &persisted_rules_path,
+        &phondata_path,
+    ]);
     {
         let overlays = overlays();
         if overlays.get(&vfs_path) == Some(&meta) {
@@ -553,7 +709,10 @@ fn overlay_inner(data_dir: &Path, voice_language: &str, code: &str) -> Result<()
     }
 
     let list_bytes = std::fs::read(&list_path).map_err(|e| format!("read list: {e}"))?;
-    let rules_bytes = std::fs::read(&rules_path).unwrap_or_default();
+    // Rules are mandatory (see obtain_rules_bytes): no rules, no
+    // overlay — a list-only dict destroys OOV pronunciation.
+    let (rules_bytes, rules_source) =
+        obtain_rules_bytes(&bundle_dir, &key, data_dir, &espeak_code)?;
     let phondata = std::fs::read(&phondata_path).map_err(|e| format!("read phondata: {e}"))?;
     // phontab/phonindex join the stamp: PhonemeData::load reads them
     // too, and a base-data swap touching only them must not reuse a
@@ -574,13 +733,23 @@ fn overlay_inner(data_dir: &Path, voice_language: &str, code: &str) -> Result<()
     let cached = std::fs::read_to_string(&stamp_cache)
         .ok()
         .filter(|s| s.trim() == stamp);
+    // A compile failure on non-bundle rules evicts the rules
+    // caches (never bundle-provided files), so the next attempt
+    // re-downloads instead of re-trusting a poisoned body.
+    let compile = |espeak_code: &str| {
+        let result = compile_lexicon_dict(data_dir, &bundle_dir, &key, espeak_code, &rules_bytes);
+        if result.is_err() && rules_source != RulesSource::Bundled {
+            evict_rules_caches(&bundle_dir, data_dir, espeak_code);
+        }
+        result
+    };
     let bytes = if cached.is_some() {
         match std::fs::read(&dict_cache) {
             Ok(bytes) if !bytes.is_empty() => bytes,
-            _ => compile_lexicon_dict(data_dir, &bundle_dir, &key, &espeak_code)?,
+            _ => compile(&espeak_code)?,
         }
     } else {
-        let bytes = compile_lexicon_dict(data_dir, &bundle_dir, &key, &espeak_code)?;
+        let bytes = compile(&espeak_code)?;
         // Cache for the next process via tmp+rename: a concurrent
         // reader sees the old file or the new one, never a torn
         // write. A failed write only costs a recompile next time.
@@ -662,6 +831,74 @@ mod tests {
             vec!["en-GB-x-rp", "eng-GB-x-rp", "en-gb-x-rp", "en", "eng"]
         );
         assert_eq!(bundle_key_candidates("de"), vec!["de", "deu"]);
+    }
+
+    #[test]
+    fn rules_tag_candidates_fall_back_to_current_c_release() {
+        assert_eq!(
+            rules_tag_candidates(None),
+            vec![FALLBACK_RULES_TAG.to_string()]
+        );
+        assert_eq!(
+            rules_tag_candidates(Some("1.52.0")),
+            vec!["1.52.0".to_string()]
+        );
+        // An espeak-ng-rs-style data version tries first (404s, then
+        // the caller falls through to the C tag).
+        assert_eq!(
+            rules_tag_candidates(Some("0.4.0")),
+            vec!["0.4.0".to_string(), FALLBACK_RULES_TAG.to_string()]
+        );
+    }
+
+    #[test]
+    fn plausible_rules_rejects_empty_and_html() {
+        assert!(!plausible_rules(b""));
+        assert!(!plausible_rules(b"  \n\t "));
+        assert!(!plausible_rules(b"<html>404</html>"));
+        assert!(!plausible_rules(b"  <!DOCTYPE html>"));
+        assert!(plausible_rules(b"// comment\n.group foo\n"));
+        assert!(plausible_rules(b".L a\n"));
+    }
+
+    #[test]
+    fn safe_token_rejects_path_bytes() {
+        assert!(safe_token("en"));
+        assert!(safe_token("en-gb"));
+        assert!(safe_token("1.52.0"));
+        assert!(!safe_token(""));
+        assert!(!safe_token("../en"));
+        assert!(!safe_token(".."));
+        assert!(!safe_token(".en"));
+        assert!(!safe_token("en..gb"));
+        assert!(!safe_token("en/rules"));
+        assert!(!safe_token("en rules"));
+        assert!(!safe_token(&"x".repeat(33)));
+    }
+
+    #[test]
+    fn obtain_rules_prefers_bundle_then_caches_without_network() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("bundle");
+        let data = root.path().join("data");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        // Data-dir cache only → Cached.
+        std::fs::write(data.join("en_rules"), b".L cached\n").unwrap();
+        let (bytes, source) = obtain_rules_bytes(&bundle, "en", &data, "en").unwrap();
+        assert_eq!(bytes, b".L cached\n");
+        assert_eq!(source, RulesSource::Cached);
+        // Bundle rules win over both caches.
+        std::fs::write(bundle.join("en_rules"), b".L bundled\n").unwrap();
+        let (bytes, source) = obtain_rules_bytes(&bundle, "en", &data, "en").unwrap();
+        assert_eq!(bytes, b".L bundled\n");
+        assert_eq!(source, RulesSource::Bundled);
+        // Implausible bundle body is skipped for the persisted copy.
+        std::fs::write(bundle.join("en_rules"), b"<html>nope</html>").unwrap();
+        std::fs::write(bundle.join("en_rules.downloaded"), b".L persisted\n").unwrap();
+        let (bytes, source) = obtain_rules_bytes(&bundle, "en", &data, "en").unwrap();
+        assert_eq!(bytes, b".L persisted\n");
+        assert_eq!(source, RulesSource::Persisted);
     }
 
     #[test]

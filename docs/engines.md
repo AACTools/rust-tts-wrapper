@@ -550,10 +550,14 @@ it against the base data's phoneme table and overlays the result on the
 bundled dictionary (compiled bytes cached in the bundle dir, keyed by a
 list+rules+phoneme-tables stamp). Provision such a bundle by key with
 `tts_provision_lexicon_bundle("gu")` (or via the usual sherpa bundle
-provisioning). Compile or lookup failures fall back to the upstream
-dictionary silently (one log line per language; once an overlay has
-registered successfully in a process it stays in effect for that
-process — VFS registrations are append-only).
+provisioning). Rules are mandatory: a bundle may carry its own
+`<key>_rules`, otherwise the wrapper downloads the upstream dictsource
+rules for the language (pinned by tag, cached beside the base data) —
+a list-only dictionary makes eSpeak letter-spell every out-of-list word,
+so with no rules available there is no overlay. Compile or lookup
+failures fall back to the upstream dictionary silently (one log line per
+language; once an overlay has registered successfully in a process it
+stays in effect for that process — VFS registrations are append-only).
 
 Rate, pitch, volume, WAV, and raw PCM are supported. Audio-only callbacks
 stream as the library renders clauses where upstream supports incremental

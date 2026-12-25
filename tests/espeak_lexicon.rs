@@ -42,6 +42,9 @@ fn lexicon_list_overlays_the_bundled_dictionary() {
     set_cache_dir(None);
     let baseline = engine.synth_to_wav("blorple", None, 1.0, 1.0, 1.0).unwrap();
     let speak = engine.synth_to_wav("speak", None, 1.0, 1.0, 1.0).unwrap();
+    let elephant = engine
+        .synth_to_wav("elephant", None, 1.0, 1.0, 1.0)
+        .unwrap();
     assert_ne!(baseline, speak);
 
     // Phase 1: bundle with an <key>_list dictsource mapping blorple
@@ -55,6 +58,17 @@ fn lexicon_list_overlays_the_bundled_dictionary() {
     assert_eq!(
         overlaid, speak,
         "lexicon dict should be compiled + overlaid"
+    );
+    // Q1 regression guard (voicegarden-lexicons#19): with rules
+    // staged, out-of-list words keep upstream pronunciation exactly —
+    // a list-only dict would letter-spell them into repeated
+    // fallback phonemes (~3x duration).
+    let elephant_overlaid = engine
+        .synth_to_wav("elephant", None, 1.0, 1.0, 1.0)
+        .unwrap();
+    assert_eq!(
+        elephant_overlaid, elephant,
+        "OOV words must keep upstream pronunciation under the overlay"
     );
     assert!(
         bundle.join("en_dict").is_file(),
