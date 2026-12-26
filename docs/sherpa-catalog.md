@@ -18,8 +18,8 @@ or introduced) or a release flips values wholesale (wave releases do).
 |---|---|---|
 | 1 | through 1.13.x | initial enrichment (`g2p_enabled`, `readiness`) |
 | 2 | 1.14.0 | wave-3 locale flips: 78 models across 11 locales moved `blocked:bundle-not-validated` → `needs_bundle` |
-| 3 | (unreleased) | registry-audit batch: ku/bg/tn published bundles recognized — their models moved `blocked:no-bundle` → `blocked:bundle-not-validated` |
-| 4 | (unreleased) | grapheme-ready carve-out (#209): five probe-confirmed coqui grapheme voices report `ready`; vi joins the published set (phoneme-class on re-probe) |
+| 3 | 1.21.9 | registry-audit batch: ku/bg/tn published bundles recognized — their models moved `blocked:no-bundle` → `blocked:bundle-not-validated` |
+| 4 | 1.21.9 | grapheme-ready carve-out (#209): five probe-confirmed coqui grapheme voices report `ready`; vi joins the published set (phoneme-class on re-probe) |
 
 Consumers should treat an unknown `catalogVersion` as "re-audit your
 readiness switch"; values below document every state exhaustively.

@@ -579,7 +579,9 @@ pub fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
             prev.is_some_and(|p| p.is_ascii_digit()) && next.is_some_and(|n| n.is_ascii_digit());
         let is_end = match ch {
             '.' if between_digits => false,
-            '.' | '!' | '?' | ';' | ':' | '\n' | '\r' => true,
+            '.' | '!' | '?' | ';' | ':' | '\n' | '\r' | '。' | '！' | '？' | '；' | '：' => {
+                true
+            }
             _ => false,
         };
         let end = i + ch.len_utf8();
@@ -648,6 +650,11 @@ mod tests {
         assert_eq!(
             sentence_spans("First line\nsecond: third; fourth"),
             vec![(0, 11), (11, 18), (18, 25), (25, 32)]
+        );
+        // CJK terminators split too (#231 frontend batching)
+        assert_eq!(
+            sentence_spans("你好世界。今天天气。"),
+            vec![(0, 15), (15, 30)]
         );
     }
 

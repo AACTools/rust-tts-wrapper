@@ -183,6 +183,26 @@ impl LangNormalizer for IdentityNormalizer {
     }
 }
 
+/// Mandarin/Cantonese written numerals (#231/#232): digit runs
+/// expand to hanzi the zh bundle lexicon answers (三, 十二, …),
+/// reusing the text-path expansion in `sherpa_lexicon`. A core
+/// with no digit run, or only out-of-scale runs, is unhandled
+/// (`None` → token drops with count, as everywhere).
+struct ChineseNormalizer;
+
+impl LangNormalizer for ChineseNormalizer {
+    fn lang(&self) -> &'static str {
+        "zh"
+    }
+    fn normalize_numeric(&self, core: &str) -> Option<String> {
+        if !core.bytes().any(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let expanded = crate::sherpa_lexicon::expand_cjk_number_runs(core);
+        (expanded != core).then_some(expanded)
+    }
+}
+
 /// The normalizer for a bundle language. Known languages get their
 /// own; everything else gets the identity (drop-count) behavior.
 #[must_use]
@@ -235,6 +255,7 @@ pub fn normalizer_for(lang: &str) -> Box<dyn LangNormalizer> {
         "sw" => Box::new(SwahiliNormalizer),
         // audit batch (#218): published bundles rowed unvalidated;
         // number rules land with the rows — digits no longer drop.
+        "zh" | "cmn" | "zho" | "yue" => Box::new(ChineseNormalizer),
         "ku" => Box::new(KurdishNormalizer),
         "tn" => Box::new(TswanaNormalizer),
         "vi" => Box::new(VietnameseNormalizer),
@@ -1600,15 +1621,32 @@ impl G2pFrontend {
     }
 }
 
-/// The words the dictionary/WFST will actually be asked for, after
-/// the digit normalization: digit-bearing cores expand (`42.` →
-/// `["zweiundvierzig."]`, `COVID-19` → `["covid", "neunzehn"]` with
-/// punctuation reattached), everything else passes through as the
-/// token itself. `None` = an unhandled numeric the caller drops.
-/// Public so the bake-off attributes dictionary-vs-fallback tiers on
-/// the SAME lookup words the runtime uses (Mac-team review: looking
-/// up the raw `42.` miscounted a normalized dictionary hit as
-/// fallback).
+/// Pre-expand figures in the full text for bundle front-ends
+/// whose normalizer output is written characters (#231): the
+/// per-token `word_core` trim strips a trailing `%` / leading `-`
+/// before the normalizer ever sees them (`50%` would speak as 五十,
+/// `-3度` as 三度）, so zh-bundle text is expanded whole-text first
+/// (shared `expand_cjk_number_runs`), where `%`/`-` survive.
+/// Other bundles return the text untouched.
+pub(crate) fn preexpand_for_bundle<'a>(
+    bundle_key: &str,
+    text: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    if bundle_key == "zh" {
+        std::borrow::Cow::Owned(crate::sherpa_lexicon::expand_cjk_number_runs(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// Token lookup parts for one whitespace token under `norm`:
+/// digit-bearing cores expand through the normalizer with edge
+/// punctuation reattached to the expansion's last part; CJK tokens
+/// split per character. `None` = an unhandled numeric the caller
+/// drops. Public so the bake-off attributes dictionary-vs-fallback
+/// tiers on the SAME lookup words the runtime uses (Mac-team
+/// review: looking up the raw `42.` miscounted a normalized
+/// dictionary hit as fallback).
 #[must_use]
 pub fn token_parts_with(norm: &dyn LangNormalizer, token: &str) -> Option<Vec<String>> {
     let core = floravox_g2p_fst::word_core(token).unwrap_or_default();
@@ -1617,12 +1655,41 @@ pub fn token_parts_with(norm: &dyn LangNormalizer, token: &str) -> Option<Vec<St
         Some(
             reattach_punct(token, &expanded)
                 .split_whitespace()
-                .flat_map(split_hyphenated)
+                .flat_map(split_cjk_and_hyphen)
                 .collect(),
         )
     } else {
-        Some(split_hyphenated(token))
+        Some(split_cjk_and_hyphen(token))
     }
+}
+
+/// Split a token into per-character parts around CJK characters
+/// (each Han char its own lookup/WFST unit — unsegmented Chinese
+/// text has no word spaces, #231), then hyphen-split each part.
+/// Non-CJK tokens keep the plain hyphen behaviour.
+fn split_cjk_and_hyphen(token: &str) -> Vec<String> {
+    if !token.chars().any(crate::sherpa_lexicon::is_cjk_char) {
+        return split_hyphenated(token);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in token.chars() {
+        if crate::sherpa_lexicon::is_cjk_char(c) {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+            parts.push(c.to_string());
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+        .into_iter()
+        .flat_map(|part| split_hyphenated(&part))
+        .collect()
 }
 
 /// Split a token on interior hyphen runs. Audited: neither bundle
@@ -7091,6 +7158,16 @@ fn provision_from(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preexpand_for_bundle_only_expands_zh() {
+        // percent + leading minus survive whole-text expansion
+        // (the per-token core trim would eat them, #231 loop-2)
+        assert_eq!(preexpand_for_bundle("zh", "50%"), "百分之五十");
+        assert_eq!(preexpand_for_bundle("zh", "-3度"), "負三度");
+        assert_eq!(preexpand_for_bundle("zh", "我有3隻狗"), "我有三隻狗");
+        assert_eq!(preexpand_for_bundle("de", "50%"), "50%");
+    }
+
     use super::*;
     use std::fmt::Write as _;
 
@@ -7833,6 +7910,11 @@ mod tests {
         assert_eq!(normalizer_for("lit").lang(), "lt", "corpus-tag lit routes");
         assert_eq!(normalizer_for("gu").lang(), "gu");
         assert_eq!(normalizer_for("guj").lang(), "gu", "corpus-tag guj routes");
+        // Chinese written numerals (#231): all CJK primaries route
+        // to the hanzi normalizer
+        assert_eq!(normalizer_for("zh").lang(), "zh");
+        assert_eq!(normalizer_for("cmn").lang(), "zh");
+        assert_eq!(normalizer_for("yue").lang(), "zh");
         assert_eq!(normalizer_for("zz").lang(), "", "unhandled → identity");
         assert!(normalizer_for("zz").normalize_numeric("42").is_none());
     }
@@ -8475,6 +8557,28 @@ mod tests {
         assert_eq!(
             token_parts_with(&GermanNormalizer, "Kfz-Kennzeichen"),
             Some(vec!["Kfz".to_string(), "Kennzeichen".to_string()])
+        );
+        // CJK text is unsegmented: per-char parts for lookup (#231);
+        // the digit expands to its hanzi before splitting
+        assert_eq!(
+            token_parts_with(&ChineseNormalizer, "我有3只狗。"),
+            Some(vec![
+                "我".to_string(),
+                "有".to_string(),
+                "三".to_string(),
+                "只".to_string(),
+                "狗".to_string(),
+                "。".to_string(),
+            ])
+        );
+        assert_eq!(
+            token_parts_with(&ChineseNormalizer, "你好世界"),
+            Some(vec![
+                "你".to_string(),
+                "好".to_string(),
+                "世".to_string(),
+                "界".to_string(),
+            ])
         );
         // punctuation-only tokens pass through unchanged
         assert_eq!(

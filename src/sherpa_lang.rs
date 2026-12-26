@@ -556,6 +556,20 @@ pub fn bundles_for_language(lang_code: &str) -> Vec<&'static LangBundle> {
     LANG_BUNDLES.iter().filter(|b| b.bcp47 == primary).collect()
 }
 
+/// Bundle rows for registry-declared `g2p_bundle` keys (#231):
+/// models whose archive ships no text front-end opt into a named
+/// bundle explicitly in the registry (sherpa-onnx-models), instead
+/// of locale-wide matching — a `zh` row in [`LANG_BUNDLES`] would
+/// hijack the six self-sufficient piper-zh_CN character voices.
+/// Rows here are per-key statics the registry field can name.
+pub(crate) const REGISTRY_BUNDLE_ROWS: &[LangBundle] = &[LangBundle {
+    bcp47: "zh",
+    archive: Archive::Base,
+    key: "zh",
+    region: None,
+    validated: false,
+}];
+
 /// The default bundle row for a model: the first allowlist row for the
 /// model's language. `None` for languages without a bundle, bilingual
 /// `<lang>_en` compounds (checked on the id, the only
@@ -567,6 +581,14 @@ pub fn bundles_for_language(lang_code: &str) -> Vec<&'static LangBundle> {
 /// module exists to prevent.
 #[must_use]
 pub fn default_bundle_for_model(model: &SherpaModelInfo) -> Option<&'static LangBundle> {
+    // Registry-declared bundle (#231) outranks locale matching:
+    // the archive has no front-end of its own, so this bundle IS
+    // its front-end (piper-zh_CN-huayan-medium → zh).
+    if let Some(key) = &model.g2p_bundle {
+        return REGISTRY_BUNDLE_ROWS
+            .iter()
+            .find(|row| row.key == key.as_str());
+    }
     Some(&LANG_BUNDLES[default_row_in(LANG_BUNDLES, model)?])
 }
 
@@ -664,8 +686,9 @@ fn validated_bundle_in<'a>(
 mod tests {
     /// Pin: review deliberately on registry bumps (batch-1 flips).
     /// batch-2 (#92 wave 2): 417 → 505. wave-3: 505 → 582 (fa ar hi
-    /// tr fi el ro id ur bn sw fleets).
-    const EXPECTED_ENABLED_SINGLE: usize = 582;
+    /// tr fi el ro id ur bn sw fleets). Registry 1.5.8: 582 → 579
+    /// (upstream deleted the three piper-pl bass archives).
+    const EXPECTED_ENABLED_SINGLE: usize = 579;
 
     /// The validated-fleet languages the registry resolution test
     /// pins (mirror of the allowlist rows' bcp47s, batch-1 + batch-2).
@@ -701,6 +724,7 @@ mod tests {
             license: "MIT".to_string(),
             license_url: String::new(),
             voice_names: std::collections::BTreeMap::default(),
+            g2p_bundle: None,
         }
     }
 
@@ -1034,6 +1058,7 @@ mod tests {
             license: String::new(),
             license_url: String::new(),
             voice_names: std::collections::BTreeMap::default(),
+            g2p_bundle: m.g2p_bundle.clone(),
         }
     }
 
