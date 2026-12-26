@@ -185,8 +185,14 @@ fn vits_readiness(model: &SherpaModelInfo) -> String {
         return "blocked:no-language".to_string();
     };
     let lang = first.lang_code.to_ascii_lowercase();
-    // Chinese voices ship their own dict/jieba front-end
+    // Chinese voices ship their own dict/jieba front-end — except
+    // registry-declared bundle models (#231: huayan's archive
+    // ships none; the named bundle is its front-end, provisionable
+    // on request but unvalidated until bake-off)
     if lang.starts_with("zh") || lang == "cantonese" {
+        if crate::sherpa_lang::default_bundle_for_model(model).is_some() {
+            return "blocked:bundle-not-validated".to_string();
+        }
         return "ready".to_string();
     }
     // non-English without a validated bundle: a bundle either exists
@@ -223,6 +229,7 @@ mod tests {
             license: "MIT".to_string(),
             license_url: String::new(),
             voice_names: std::collections::BTreeMap::default(),
+            g2p_bundle: None,
         }
     }
 
@@ -368,6 +375,38 @@ mod tests {
             readiness_for(&model("vits-icefall-zh-x", "vits", "zh"), true, false),
             "ready"
         );
+    }
+
+    /// #231: a registry-declared `g2p_bundle` (huayan → zh) routes
+    /// through that bundle and reads bundle-not-validated (the
+    /// archive ships no front-end of its own); siblings without
+    /// the field stay ready on their shipped front-end.
+    #[test]
+    fn registry_bundle_models_route_through_their_bundle() {
+        let mut huayan = model("piper-zh_CN-huayan-medium", "vits", "zh");
+        huayan.g2p_bundle = Some("zh".to_string());
+        assert_eq!(
+            crate::sherpa_lang::default_bundle_for_model(&huayan).map(|r| r.key),
+            Some("zh")
+        );
+        assert_eq!(
+            readiness_for(&huayan, true, false),
+            "blocked:bundle-not-validated"
+        );
+        // Siblings with front-end files stay ready.
+        assert_eq!(
+            readiness_for(
+                &model("piper-zh_CN-chaowen-medium-int8", "vits", "zh"),
+                true,
+                false
+            ),
+            "ready"
+        );
+        // An unknown registry key fails closed: no bundle row
+        // resolves (never a wrong-locale hijack).
+        let mut bogus = model("piper-zh_CN-huayan-medium", "vits", "zh");
+        bogus.g2p_bundle = Some("bogus".to_string());
+        assert!(crate::sherpa_lang::default_bundle_for_model(&bogus).is_none());
     }
 
     /// #209: probe-confirmed grapheme voices are ready outright;
@@ -589,6 +628,7 @@ mod tests {
                 license: m.license.clone(),
                 license_url: String::new(),
                 voice_names: std::collections::BTreeMap::default(),
+                g2p_bundle: m.g2p_bundle.clone(),
             };
             let readiness = readiness_for(&info, true, false);
             let row = crate::sherpa_lang::provisionable_bundle_for_model(&info);

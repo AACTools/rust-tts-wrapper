@@ -1733,6 +1733,7 @@ pub(crate) fn sherpa_registry_info(
         license: model.license.clone(),
         license_url: model.license_url.clone(),
         voice_names: model.voice_names.clone().unwrap_or_default(),
+        g2p_bundle: model.g2p_bundle.clone(),
     }
 }
 

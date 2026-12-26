@@ -1110,6 +1110,7 @@ mod tests {
             "blocked:g2p-unavailable",
             "blocked:no-bundle",
             "blocked:bundle-not-validated",
+            "blocked:no-language",
         ] {
             let avail = Availability::from_readiness(readiness);
             assert_eq!(

@@ -318,6 +318,11 @@ pub struct SherpaModelInfo {
     /// Empty when the registry has none — voices then fall back to
     /// `"Speaker N"` (#160).
     pub voice_names: std::collections::BTreeMap<String, String>,
+    /// voicegarden-lexicons bundle key from the registry's
+    /// `g2p_bundle` field (#231): route this model through that
+    /// bundle's front-end because its archive ships none of its
+    /// own. `None` for self-sufficient archives (the normal case).
+    pub g2p_bundle: Option<String>,
 }
 
 /// A language entry within a Sherpa-ONNX model.

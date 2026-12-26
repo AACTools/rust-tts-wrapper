@@ -419,7 +419,10 @@ impl SherpaOnnxEngine {
             }
         }
         let fe = g2p.as_mut().expect("just initialised");
-        match fe.phonemize(text) {
+        // zh bundle: expand figures whole-text first so `%` and a
+        // leading `-` survive the per-token core trim (#231 loop-2)
+        let expanded = crate::sherpa_g2p::preexpand_for_bundle(bundle.key, text);
+        match fe.phonemize(&expanded) {
             r if !r.sentences.is_empty() => {
                 // latched: a permanently unmappable word would log on
                 // every utterance otherwise (the codebase's once rule)
@@ -545,6 +548,7 @@ fn load_models() -> HashMap<String, SherpaModelInfo> {
                     license: m.license.clone(),
                     license_url: m.license_url.clone(),
                     voice_names: m.voice_names.clone().unwrap_or_default(),
+                    g2p_bundle: m.g2p_bundle.clone(),
                 },
             )
         })
@@ -592,185 +596,30 @@ fn is_cjk_text_model(model_info: &SherpaModelInfo) -> bool {
             .is_some_and(|l| matches!(l.lang_code.as_str(), "yue" | "cmn" | "zho" | "zh"))
 }
 
-/// Expand ASCII digit runs in `text` to written Chinese numerals
-/// (三, 十二, 二十五, …) for the CJK text path (#228). Integers,
-/// comma-grouped integers, decimals (`3.14` → `三點一四`),
-/// negatives (`負三`), and percents (`50%` → `百分之五十`) are
-/// handled; runs beyond 兆 scale are left untouched (they OOV-drop
-/// as before rather than misread). Non-digit text passes through.
+/// Bilingual zh+en front-end models (kokoro-zh_en et al., #232):
+/// figures OOV-skip in BOTH languages because the monolingual CJK
+/// expansion excludes them (English figures must stay English).
+fn is_bilingual_zh_en_model(model_info: &SherpaModelInfo) -> bool {
+    if model_info.model_type == "mms" {
+        return false;
+    }
+    let has_zh = model_info
+        .language
+        .iter()
+        .any(|l| matches!(l.lang_code.as_str(), "yue" | "cmn" | "zho" | "zh"));
+    let has_en = model_info.language.iter().any(|l| l.lang_code == "en");
+    has_zh && has_en
+}
+
+/// Thin wrappers over the shared numeral machinery in
+/// `sherpa_lexicon` (single implementation for the engine text
+/// path and the G2P front-end's Chinese normalizer, #231/#232).
 fn expand_cjk_number_runs(text: &str) -> String {
-    if !text.bytes().any(|b| b.is_ascii_digit()) {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        // ASCII-only prev check: CJK chars are `is_alphanumeric`
-        // (Lo) in Rust, and `溫度-3度` is natural CJK typing — the
-        // guard only needs to stop `3-5`/`a-3` ranges/words.
-        let negative = chars[i] == '-'
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_digit()
-            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
-        if chars[i].is_ascii_digit() || negative {
-            if negative {
-                i += 1;
-            }
-            let start = i;
-            let mut int_digits = String::new();
-            while i < chars.len()
-                && (chars[i].is_ascii_digit()
-                    || (chars[i] == ',' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()))
-            {
-                if chars[i].is_ascii_digit() {
-                    int_digits.push(chars[i]);
-                }
-                i += 1;
-            }
-            let mut frac_digits: Option<String> = None;
-            if i < chars.len()
-                && chars[i] == '.'
-                && i + 1 < chars.len()
-                && chars[i + 1].is_ascii_digit()
-            {
-                i += 1;
-                let mut frac = String::new();
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    frac.push(chars[i]);
-                    i += 1;
-                }
-                frac_digits = Some(frac);
-            }
-            let percent = i < chars.len() && chars[i] == '%';
-            if percent {
-                i += 1;
-            }
-            if let Some(spoken) = cjk_number(&int_digits, frac_digits.as_deref(), negative, percent)
-            {
-                out.push_str(&spoken);
-            } else {
-                // Beyond supported scale: hand sherpa the original
-                // run (OOV-drop, as before).
-                let from = if negative { start - 1 } else { start };
-                out.extend(&chars[from..i]);
-            }
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
+    crate::sherpa_lexicon::expand_cjk_number_runs(text)
 }
 
-/// One integer/decimal/percent/negative run → written form.
-fn cjk_number(
-    int_digits: &str,
-    frac_digits: Option<&str>,
-    negative: bool,
-    percent: bool,
-) -> Option<String> {
-    let mut body = cjk_integer(int_digits)?;
-    if let Some(frac) = frac_digits {
-        body.push('點');
-        for d in frac.chars() {
-            body.push(digit_char(d));
-        }
-    }
-    let mut out = String::new();
-    if negative {
-        out.push('負');
-    }
-    if percent {
-        out.push_str("百分之");
-    }
-    out.push_str(&body);
-    Some(out)
-}
-
-fn digit_char(d: char) -> char {
-    match d {
-        '0' => '零',
-        '1' => '一',
-        '2' => '二',
-        '3' => '三',
-        '4' => '四',
-        '5' => '五',
-        '6' => '六',
-        '7' => '七',
-        '8' => '八',
-        _ => '九',
-    }
-}
-
-/// Integer digits (ASCII, commas already stripped) → written
-/// Chinese numeral, `None` past the 垓 section. Section-zeros
-/// compress to a single 零; a zero section between nonzero
-/// sections also yields one 零 (`一萬零五`).
-fn cjk_integer(digits: &str) -> Option<String> {
-    const SMALL: [char; 4] = ['千', '百', '十', '\0'];
-    const SECTION: [char; 6] = ['\0', '萬', '億', '兆', '京', '垓'];
-    let digits = digits.trim_start_matches('0');
-    if digits.is_empty() {
-        return Some("零".to_string());
-    }
-    let groups: Vec<&str> = digits
-        .as_bytes()
-        .rchunks(4)
-        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
-        .collect();
-    if groups.len() > SECTION.len() {
-        return None;
-    }
-    let mut out = String::new();
-    let mut pending_zero = false;
-    for (from_right, group) in groups.iter().enumerate().rev() {
-        let value: u32 = group.parse().unwrap_or(0);
-        if value == 0 {
-            if !out.is_empty() {
-                pending_zero = true;
-            }
-            continue;
-        }
-        let padded = format!("{value:04}");
-        // 零 separator before a lower section when a whole zero
-        // section was skipped, or this section's thousands digit
-        // is zero (一萬零五, 一萬零一百零五).
-        if pending_zero || (!out.is_empty() && padded.starts_with('0')) {
-            out.push('零');
-        }
-        pending_zero = false;
-        let mut section_zero = false;
-        let mut section_started = false;
-        for (pos, d) in padded.chars().enumerate() {
-            if d == '0' {
-                if section_started && !section_zero && pos != 3 {
-                    // interior zero (after a nonzero digit, not
-                    // before the last digit of the section)
-                    section_zero = true;
-                }
-                continue;
-            }
-            if section_zero {
-                out.push('零');
-                section_zero = false;
-            }
-            section_started = true;
-            out.push(digit_char(d));
-            if SMALL[pos] != '\0' {
-                out.push(SMALL[pos]);
-            }
-        }
-        if SECTION[from_right] != '\0' {
-            out.push(SECTION[from_right]);
-        }
-    }
-    // Leading 一十 canonicalizes to 十 (十, 十一, 十萬 — but
-    // 一百一十 keeps its 一): drop a single leading 一.
-    if let Some(rest) = out.strip_prefix("一十") {
-        out = format!("十{rest}");
-    }
-    Some(out)
+fn expand_bilingual_zh_en_runs(text: &str) -> String {
+    crate::sherpa_lexicon::expand_bilingual_zh_en_runs(text)
 }
 
 /// Pocket-TTS runaway guard (#229): a bare word with no end mark
@@ -1151,10 +1000,19 @@ impl SherpaOnnxEngine {
             } else {
                 None
             };
-        let generated_text: &str = match (&cjk_digit_words, &mms_digit_words) {
-            (Some(cjk), _) => cjk,
-            (None, Some(mms)) => mms,
-            (None, None) => base_text,
+        // Bilingual zh_en front-ends skip figures in both
+        // languages (#232): expand per script context.
+        let zh_en_digit_words: Option<String> =
+            if phoneme_codepoints.is_none() && is_bilingual_zh_en_model(model_info) {
+                Some(expand_bilingual_zh_en_runs(base_text))
+            } else {
+                None
+            };
+        let generated_text: &str = match (&cjk_digit_words, &zh_en_digit_words, &mms_digit_words) {
+            (Some(cjk), _, _) => cjk,
+            (None, Some(mixed), _) => mixed,
+            (None, None, Some(mms)) => mms,
+            (None, None, None) => base_text,
         };
         let pocket_text: Option<String> = if model_info.model_type == "pocket" {
             Some(ensure_sentence_terminator(generated_text))
@@ -2909,6 +2767,7 @@ mod tests {
                 license: String::new(),
                 license_url: String::new(),
                 voice_names: std::collections::BTreeMap::default(),
+                g2p_bundle: None,
             }
         }
         assert!(is_cjk_text_model(&info("vits", &["yue"])));
@@ -2920,6 +2779,53 @@ mod tests {
         assert!(!is_cjk_text_model(&info("mms", &["yue"])));
         assert!(!is_cjk_text_model(&info("vits", &["en"])));
         assert!(!is_cjk_text_model(&info("vits", &[])));
+        // Bilingual detection is the complement: zh+en only.
+        assert!(is_bilingual_zh_en_model(&info("kokoro", &["zh", "en"])));
+        assert!(!is_bilingual_zh_en_model(&info("vits", &["zh"])));
+        assert!(!is_bilingual_zh_en_model(&info("vits", &["en"])));
+        assert!(!is_bilingual_zh_en_model(&info("mms", &["zh", "en"])));
+    }
+
+    /// #232: bilingual zh_en figures expand per script context —
+    /// Chinese next to Han, English next to Latin.
+    #[cfg(feature = "sherpa-g2p")]
+    #[test]
+    fn bilingual_zh_en_runs_expand_by_script_context() {
+        assert_eq!(expand_bilingual_zh_en_runs("我有3隻狗。"), "我有三隻狗。");
+        assert_eq!(
+            expand_bilingual_zh_en_runs("今天是12月26日。"),
+            "今天是十二月二十六日。"
+        );
+        assert_eq!(
+            expand_bilingual_zh_en_runs("I have 3 dogs."),
+            "I have three dogs."
+        );
+        assert_eq!(
+            expand_bilingual_zh_en_runs("It is 25 December."),
+            "It is twenty-five December."
+        );
+        assert_eq!(
+            expand_bilingual_zh_en_runs("Call 911 now"),
+            "Call nine hundred eleven now"
+        );
+        // Measure-word side wins for ambiguous neighbors.
+        assert_eq!(
+            expand_bilingual_zh_en_runs("I have 3隻狗 and 2 cats"),
+            "I have 三隻狗 and two cats"
+        );
+        // Latin negatives: magnitude normalized, "minus" prefixed
+        // (the en normalizer itself rejects '-').
+        assert_eq!(
+            expand_bilingual_zh_en_runs("-3 degrees"),
+            "minus three degrees"
+        );
+        assert_eq!(expand_bilingual_zh_en_runs("-50%"), "minus fifty percent");
+        // Sentence terminators bound the context scan: the CJK
+        // next sentence must not classify this run.
+        assert_eq!(
+            expand_bilingual_zh_en_runs("I have 3. 狗狗乖"),
+            "I have three. 狗狗乖"
+        );
     }
 
     /// #229: pocket runaway guard — terminator appended only when
@@ -3911,6 +3817,7 @@ mod tests {
             license: String::new(),
             license_url: String::new(),
             voice_names: std::collections::BTreeMap::default(),
+            g2p_bundle: None,
         };
         let voices = supertonic_voices(&info);
         assert_eq!(voices.len(), 6);
@@ -4330,6 +4237,7 @@ mod tests {
             } else {
                 std::collections::BTreeMap::default()
             },
+            g2p_bundle: None,
         }
     }
 
@@ -4445,6 +4353,7 @@ mod tests {
             license: "CC-BY-NC-4.0".to_string(),
             license_url: String::new(),
             voice_names: std::collections::BTreeMap::default(),
+            g2p_bundle: None,
         };
         let voices = voices_for_info(&info);
         assert_eq!(voices[0].language_codes[0].bcp47, "");
@@ -4532,12 +4441,13 @@ mod tests {
     /// keys on row presence, 560 → 564; vi rowed unvalidated (#215,
     /// +10) → 574; lt/gu rowed unvalidated (assume-working policy:
     /// piper-lt ×6 + mimic3-gu ×1; grapheme coqui-lt-cv stays
-    /// excluded via the grapheme gate) → 581); the multilingual
+    /// excluded via the grapheme gate) → 581; registry 1.5.8
+    /// upstream-deleted pl bass trio → 578); the multilingual
     /// supertonic and every other model do not. Resolution itself
     /// is pinned in sherpa_lang's registry test; this pins the
     /// model-family half.
     /// batch-2 pin: review deliberately on registry bumps
-    const EXPECTED_COMPAT_ELIGIBLE: usize = 581;
+    const EXPECTED_COMPAT_ELIGIBLE: usize = 578;
 
     #[test]
     fn test_compat_gate_against_full_registry() {
@@ -4566,6 +4476,7 @@ mod tests {
                 license: String::new(),
                 license_url: String::new(),
                 voice_names: std::collections::BTreeMap::default(),
+                g2p_bundle: None,
             };
             let lower = id.to_ascii_lowercase();
             let row = crate::sherpa_lang::default_bundle_for_model(&info);

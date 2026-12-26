@@ -95,6 +95,7 @@ fn returns_the_registry_enriched_with_g2p_eligibility() {
         registry["kokoro-zh_en-int8"]["readiness"],
         serde_json::Value::String("ready".to_string())
     );
+    // (#231 huayan pin lives in its own test below)
     // #116 follow-up: English orphaned families flip with the
     // front-end (registry-real id — if a registry bump renames it,
     // this pin catches the arm silently stopping matching)
@@ -194,6 +195,24 @@ fn expect_readiness(registry: &serde_json::Value, id: &str) {
         registry[id]["readiness"],
         serde_json::Value::String(expected.to_string()),
         "{id}"
+    );
+}
+
+/// #231: huayan's archive ships no front-end — the registry's
+/// `g2p_bundle` routes it through the zh bundle, unvalidated
+/// until bake-off (registry-real id pin).
+#[cfg(feature = "sherpaonnx")]
+#[test]
+fn huayan_readiness_is_bundle_not_validated() {
+    let ptr = tts_get_sherpa_models_json();
+    assert!(!ptr.is_null());
+    // SAFETY: the export returns an owned, NUL-terminated C string.
+    let json = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
+    tts_free_string(ptr);
+    let registry: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        registry["piper-zh_CN-huayan-medium"]["readiness"],
+        serde_json::Value::String("blocked:bundle-not-validated".to_string())
     );
 }
 
