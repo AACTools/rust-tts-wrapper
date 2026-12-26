@@ -442,6 +442,24 @@ const SOUND_EQUIV: &[(&str, &str)] = &[
     // failed the tie-split; d + ʃ degrades the affricate instead of
     // dropping the word — voices carrying ʒ keep it via identity)
     ("\u{0292}", "\u{0283}"), // ʒ → ʃ
+    // mimic3-vi carries neither ɨ nor ɓ (#227): the high central
+    // vowel folds to i, the voiced bilabial implosive (U+0253) to
+    // b — the closest tokens the voice was trained with. Voices
+    // carrying ɨ/ɓ themselves keep them via identity. (U+0263 is
+    // ɣ, the voiced velar fricative — folds to ɡ where uncarried;
+    // mimic3-vi carries ɣ itself.)
+    ("\u{0268}", "i"),        // ɨ → i
+    ("\u{0253}", "b"),        // ɓ → b
+    ("\u{0263}", "\u{0261}"), // ɣ → ɡ
+    // ASCII r → IPA ɹ where the voice carries only ɹ (mimic3-vi:
+    // its last 9 unmappable lexicon entries all lead with r, #227)
+    ("r", "\u{0279}"), // r → ɹ
+    // retroflex pair mimic3-vi lacks (#227 remainder): voiced
+    // fricative devoices to ʂ (mirrors ʒ→ʃ), voiceless plosive
+    // neutralizes place to t (mirrors ɭ→l)
+    ("\u{0290}", "\u{0282}"), // ʐ → ʂ
+    ("\u{0288}", "t"),        // ʈ → t
+    ("\u{0256}", "d"),        // ɖ → d
 ];
 
 fn homoglyph_sub(s: &str) -> String {
@@ -511,7 +529,9 @@ fn sound_equiv_multi(vocab: &std::collections::HashSet<String>, sym: &str) -> Op
 ///    composite are dropped only after char-split fails, so a voice
 ///    carrying `ʰ` still splits `tʰ` → `t` `ʰ` while a voice without
 ///    it (piper-vi vivos) degrades `tʰ` → `t` instead of dropping
-///    the word (#220);
+///    the word (#220). The glottal stop `ʔ` follows the same
+///    bare/trailing drop when uncarried (mimic3-vi carries none;
+///    every word written with one dropped whole, #227);
 /// 10. else `None` — unmappable (the caller skips the word / entry).
 ///
 /// Resolutions are memoized per symbol: a lexicon repeats symbols
@@ -628,8 +648,15 @@ impl VocabPhonemeMap {
         }
         // rule 9 (bare): a tone digit (or lone aspiration modifier)
         // the vocabulary does not carry → emit nothing, like a bare
-        // stress mark (identity already handled the carried case)
-        if chars.len() == 1 && (chars[0].is_ascii_digit() || chars[0] == '\u{02B0}') {
+        // stress mark (identity already handled the carried case).
+        // The glottal stop joins them (#227): mimic3-vi carries no
+        // ʔ at all, so every lexicon word written with one — most
+        // tone-6 (nặng) syllables end in ʔ — dropped whole, when
+        // the trained voice simply renders the syllable without
+        // the glottal segment.
+        if chars.len() == 1
+            && (chars[0].is_ascii_digit() || chars[0] == '\u{02B0}' || chars[0] == '\u{0294}')
+        {
             return Some(Vec::new());
         }
         if chars.first().is_some_and(|c| STRESS_MARKS.contains(c)) {
@@ -681,7 +708,7 @@ impl VocabPhonemeMap {
         // identity/char-split above
         if chars.len() > 1
             && chars.last().is_some_and(|c| {
-                (c.is_ascii_digit() || *c == '\u{02B0}')
+                (c.is_ascii_digit() || *c == '\u{02B0}' || *c == '\u{0294}')
                     && !self.target_vocab.contains(&c.to_string())
             })
         {
@@ -1925,7 +1952,9 @@ mod tests {
     #[test]
     fn vocab_ladder_drops_uncarried_tone_digits_and_aspiration() {
         // vivos-shaped vocabulary: no digits, no ʰ
-        let tokens = write_test_tokens(&["a", "t", "k", "h", "l", "i", "\u{02D0}"]);
+        let tokens = write_test_tokens(&[
+            "a", "t", "k", "h", "l", "i", "b", "d", "\u{0282}", "\u{0279}", "\u{02D0}",
+        ]);
         let mut map = VocabPhonemeMap::for_language(&tokens).unwrap();
         // bare tone digit → nothing (like a bare stress mark)
         assert_eq!(map.map_symbol("2"), Some(Vec::new()));
@@ -1940,6 +1969,16 @@ mod tests {
         assert_eq!(map.map_symbol("\u{0251}").unwrap(), vec!["a"]); // ɑ → a
         assert_eq!(map.map_symbol("\u{0266}").unwrap(), vec!["h"]); // ɦ → h
         assert_eq!(map.map_symbol("\u{026D}").unwrap(), vec!["l"]); // ɭ → l
+                                                                    // mimic3-vi (#227): uncarried ʔ drops (bare and trailing);
+                                                                    // ɨ → i, ɓ → b folds
+        assert_eq!(map.map_symbol("\u{0294}"), Some(Vec::new()));
+        assert_eq!(map.map_symbol("a\u{0294}").unwrap(), vec!["a"]);
+        assert_eq!(map.map_symbol("\u{0268}").unwrap(), vec!["i"]); // ɨ → i
+        assert_eq!(map.map_symbol("\u{0253}").unwrap(), vec!["b"]); // ɓ → b
+        assert_eq!(map.map_symbol("\u{0290}").unwrap(), vec!["\u{0282}"]); // ʐ → ʂ
+        assert_eq!(map.map_symbol("\u{0288}").unwrap(), vec!["t"]); // ʈ → t
+        assert_eq!(map.map_symbol("\u{0256}").unwrap(), vec!["d"]); // ɖ → d
+        assert_eq!(map.map_symbol("r").unwrap(), vec!["\u{0279}"]); // r → ɹ
                                                                     // ʒ absent but ʃ carried: d͡ʒ tie-splits to d + ʃ (degraded
                                                                     // affricate) instead of failing the word (#221)
         let tokens = write_test_tokens(&["d", "\u{0283}"]);
@@ -1950,12 +1989,18 @@ mod tests {
         );
 
         // vais1000-shaped vocabulary: digits and ʰ carried → kept
-        let tokens = write_test_tokens(&["2", "a", "t", "\u{02B0}", "\u{0251}"]);
+        let tokens = write_test_tokens(&[
+            "2", "a", "t", "r", "\u{02B0}", "\u{0251}", "\u{0294}", "\u{0261}", "\u{0279}",
+        ]);
         let mut map = VocabPhonemeMap::for_language(&tokens).unwrap();
         assert_eq!(map.map_symbol("2").unwrap(), vec!["2"]);
         assert_eq!(map.map_symbol("t\u{02B0}").unwrap(), vec!["t", "\u{02B0}"]);
         // identity beats the sound-equivalence fold
         assert_eq!(map.map_symbol("\u{0251}").unwrap(), vec!["\u{0251}"]);
+        assert_eq!(map.map_symbol("\u{0294}").unwrap(), vec!["\u{0294}"]);
+        assert_eq!(map.map_symbol("\u{0263}").unwrap(), vec!["\u{0261}"]); // ɣ → ɡ
+                                                                           // both r and ɹ carried: identity wins over the fold
+        assert_eq!(map.map_symbol("r").unwrap(), vec!["r"]);
     }
 
     /// A vocabulary carrying the tie-stripped whole (`pf` as a token)

@@ -576,6 +576,222 @@ fn ssml_document_to_plain(text: &str) -> Option<String> {
     }
 }
 
+/// Does this model read text through sherpa's CJK (Chinese lexicon)
+/// front-end, whose per-character lexicon has no digit entries —
+/// figures drop as OOV (`ConvertTextToTokenIdsChinese: OOV 12.
+/// Ignore it!`, #228)? Monolingual Chinese rows only
+/// (`yue`/`cmn`/`zho`/`zh` single-language): bilingual zh_en
+/// voices must keep reading English figures as English, and MMS
+/// models keep their own digit-word normalization.
+fn is_cjk_text_model(model_info: &SherpaModelInfo) -> bool {
+    model_info.model_type != "mms"
+        && model_info.language.len() == 1
+        && model_info
+            .language
+            .first()
+            .is_some_and(|l| matches!(l.lang_code.as_str(), "yue" | "cmn" | "zho" | "zh"))
+}
+
+/// Expand ASCII digit runs in `text` to written Chinese numerals
+/// (三, 十二, 二十五, …) for the CJK text path (#228). Integers,
+/// comma-grouped integers, decimals (`3.14` → `三點一四`),
+/// negatives (`負三`), and percents (`50%` → `百分之五十`) are
+/// handled; runs beyond 兆 scale are left untouched (they OOV-drop
+/// as before rather than misread). Non-digit text passes through.
+fn expand_cjk_number_runs(text: &str) -> String {
+    if !text.bytes().any(|b| b.is_ascii_digit()) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // ASCII-only prev check: CJK chars are `is_alphanumeric`
+        // (Lo) in Rust, and `溫度-3度` is natural CJK typing — the
+        // guard only needs to stop `3-5`/`a-3` ranges/words.
+        let negative = chars[i] == '-'
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_digit()
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        if chars[i].is_ascii_digit() || negative {
+            if negative {
+                i += 1;
+            }
+            let start = i;
+            let mut int_digits = String::new();
+            while i < chars.len()
+                && (chars[i].is_ascii_digit()
+                    || (chars[i] == ',' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()))
+            {
+                if chars[i].is_ascii_digit() {
+                    int_digits.push(chars[i]);
+                }
+                i += 1;
+            }
+            let mut frac_digits: Option<String> = None;
+            if i < chars.len()
+                && chars[i] == '.'
+                && i + 1 < chars.len()
+                && chars[i + 1].is_ascii_digit()
+            {
+                i += 1;
+                let mut frac = String::new();
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    frac.push(chars[i]);
+                    i += 1;
+                }
+                frac_digits = Some(frac);
+            }
+            let percent = i < chars.len() && chars[i] == '%';
+            if percent {
+                i += 1;
+            }
+            if let Some(spoken) = cjk_number(&int_digits, frac_digits.as_deref(), negative, percent)
+            {
+                out.push_str(&spoken);
+            } else {
+                // Beyond supported scale: hand sherpa the original
+                // run (OOV-drop, as before).
+                let from = if negative { start - 1 } else { start };
+                out.extend(&chars[from..i]);
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// One integer/decimal/percent/negative run → written form.
+fn cjk_number(
+    int_digits: &str,
+    frac_digits: Option<&str>,
+    negative: bool,
+    percent: bool,
+) -> Option<String> {
+    let mut body = cjk_integer(int_digits)?;
+    if let Some(frac) = frac_digits {
+        body.push('點');
+        for d in frac.chars() {
+            body.push(digit_char(d));
+        }
+    }
+    let mut out = String::new();
+    if negative {
+        out.push('負');
+    }
+    if percent {
+        out.push_str("百分之");
+    }
+    out.push_str(&body);
+    Some(out)
+}
+
+fn digit_char(d: char) -> char {
+    match d {
+        '0' => '零',
+        '1' => '一',
+        '2' => '二',
+        '3' => '三',
+        '4' => '四',
+        '5' => '五',
+        '6' => '六',
+        '7' => '七',
+        '8' => '八',
+        _ => '九',
+    }
+}
+
+/// Integer digits (ASCII, commas already stripped) → written
+/// Chinese numeral, `None` past the 垓 section. Section-zeros
+/// compress to a single 零; a zero section between nonzero
+/// sections also yields one 零 (`一萬零五`).
+fn cjk_integer(digits: &str) -> Option<String> {
+    const SMALL: [char; 4] = ['千', '百', '十', '\0'];
+    const SECTION: [char; 6] = ['\0', '萬', '億', '兆', '京', '垓'];
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some("零".to_string());
+    }
+    let groups: Vec<&str> = digits
+        .as_bytes()
+        .rchunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
+        .collect();
+    if groups.len() > SECTION.len() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut pending_zero = false;
+    for (from_right, group) in groups.iter().enumerate().rev() {
+        let value: u32 = group.parse().unwrap_or(0);
+        if value == 0 {
+            if !out.is_empty() {
+                pending_zero = true;
+            }
+            continue;
+        }
+        let padded = format!("{value:04}");
+        // 零 separator before a lower section when a whole zero
+        // section was skipped, or this section's thousands digit
+        // is zero (一萬零五, 一萬零一百零五).
+        if pending_zero || (!out.is_empty() && padded.starts_with('0')) {
+            out.push('零');
+        }
+        pending_zero = false;
+        let mut section_zero = false;
+        let mut section_started = false;
+        for (pos, d) in padded.chars().enumerate() {
+            if d == '0' {
+                if section_started && !section_zero && pos != 3 {
+                    // interior zero (after a nonzero digit, not
+                    // before the last digit of the section)
+                    section_zero = true;
+                }
+                continue;
+            }
+            if section_zero {
+                out.push('零');
+                section_zero = false;
+            }
+            section_started = true;
+            out.push(digit_char(d));
+            if SMALL[pos] != '\0' {
+                out.push(SMALL[pos]);
+            }
+        }
+        if SECTION[from_right] != '\0' {
+            out.push(SECTION[from_right]);
+        }
+    }
+    // Leading 一十 canonicalizes to 十 (十, 十一, 十萬 — but
+    // 一百一十 keeps its 一): drop a single leading 一.
+    if let Some(rest) = out.strip_prefix("一十") {
+        out = format!("十{rest}");
+    }
+    Some(out)
+}
+
+/// Pocket-TTS runaway guard (#229): a bare word with no end mark
+/// makes the pocket model generate to its length cap (~40 s,
+/// coin-flip per run); a sentence-final period never does (0/40 in
+/// the report). Append `.` when the text ends in an alphanumeric
+/// character — generation-time only; boundary estimation keeps
+/// using the caller's original text.
+fn ensure_sentence_terminator(text: &str) -> String {
+    let trimmed = text.trim_end();
+    if trimmed
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+    {
+        format!("{trimmed}.")
+    } else {
+        text.to_string()
+    }
+}
+
 impl SherpaOnnxEngine {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn synthesize(
@@ -923,12 +1139,34 @@ impl SherpaOnnxEngine {
         // codepoints replace the text argument (crate contract); the
         // (possibly SSML-stripped, #201) text stays bound for both
         // EstimatePlan::build sites, so estimates match what is spoken
+        //
+        // CJK front-ends OOV-drop figures (#228): expand digit runs
+        // to written numerals for generation only (estimates keep
+        // the caller's text). Pocket gets a guaranteed terminator
+        // (#229 runaway guard), likewise generation-only.
+        let base_text = spoken_text.as_deref().unwrap_or(text);
+        let cjk_digit_words: Option<String> =
+            if phoneme_codepoints.is_none() && is_cjk_text_model(model_info) {
+                Some(expand_cjk_number_runs(base_text))
+            } else {
+                None
+            };
+        let generated_text: &str = match (&cjk_digit_words, &mms_digit_words) {
+            (Some(cjk), _) => cjk,
+            (None, Some(mms)) => mms,
+            (None, None) => base_text,
+        };
+        let pocket_text: Option<String> = if model_info.model_type == "pocket" {
+            Some(ensure_sentence_terminator(generated_text))
+        } else {
+            None
+        };
         let tts_text = if phoneme_codepoints.is_some() {
             ""
+        } else if let Some(pocket) = &pocket_text {
+            pocket
         } else {
-            spoken_text
-                .as_deref()
-                .unwrap_or(mms_digit_words.as_deref().unwrap_or(text))
+            generated_text
         };
 
         let config = sherpa_onnx::OfflineTtsConfig {
@@ -2601,6 +2839,102 @@ mod tests {
         // Plain text (tts_speak) is not SSML input: untouched.
         assert_eq!(ssml_document_to_plain("Hello from SSML."), None);
         assert_eq!(ssml_document_to_plain("two < three"), None);
+    }
+
+    /// #228: digit runs expand to written Cantonese/Mandarin
+    /// numerals so sherpa's CJK front-end stops OOV-dropping them.
+    #[test]
+    fn cjk_number_runs_expand_to_written_numerals() {
+        assert_eq!(expand_cjk_number_runs("我有3隻狗"), "我有三隻狗");
+        assert_eq!(expand_cjk_number_runs("12月25日"), "十二月二十五日");
+        assert_eq!(expand_cjk_number_runs("0"), "零");
+        assert_eq!(expand_cjk_number_runs("10"), "十");
+        assert_eq!(expand_cjk_number_runs("11"), "十一");
+        assert_eq!(expand_cjk_number_runs("100"), "一百");
+        assert_eq!(expand_cjk_number_runs("101"), "一百零一");
+        assert_eq!(expand_cjk_number_runs("110"), "一百一十");
+        assert_eq!(expand_cjk_number_runs("1000"), "一千");
+        assert_eq!(expand_cjk_number_runs("1005"), "一千零五");
+        assert_eq!(expand_cjk_number_runs("1010"), "一千零一十");
+        assert_eq!(expand_cjk_number_runs("10000"), "一萬");
+        assert_eq!(expand_cjk_number_runs("10005"), "一萬零五");
+        assert_eq!(expand_cjk_number_runs("12345"), "一萬二千三百四十五");
+        assert_eq!(expand_cjk_number_runs("100000"), "十萬");
+        assert_eq!(expand_cjk_number_runs("100000000"), "一億");
+        assert_eq!(expand_cjk_number_runs("3.14"), "三點一四");
+        assert_eq!(expand_cjk_number_runs("50%"), "百分之五十");
+        assert_eq!(expand_cjk_number_runs("-3"), "負三");
+        // CJK-adjacent negative (no space needed in CJK typing) and
+        // negative percent ordering
+        assert_eq!(expand_cjk_number_runs("溫度-3度"), "溫度負三度");
+        assert_eq!(expand_cjk_number_runs("-50%"), "負百分之五十");
+        // Ranges/words keep their hyphen (ASCII prev guard)
+        assert_eq!(expand_cjk_number_runs("a-3"), "a-三");
+        assert_eq!(expand_cjk_number_runs("1,000"), "一千");
+        assert_eq!(expand_cjk_number_runs("今天是25日"), "今天是二十五日");
+        // No digits: untouched (identity fast path).
+        assert_eq!(expand_cjk_number_runs("我有三隻狗"), "我有三隻狗");
+        // Beyond 垓 scale (7 groups of 4): left as-is (OOV-drops
+        // as before).
+        assert_eq!(
+            expand_cjk_number_runs("1234567890123456789012345"),
+            "1234567890123456789012345"
+        );
+    }
+
+    /// #228 gate: monolingual Chinese rows only — bilingual zh_en
+    /// voices and MMS models are excluded.
+    #[test]
+    fn is_cjk_text_model_gates_monolingual_chinese_only() {
+        fn info(model_type: &str, codes: &[&str]) -> SherpaModelInfo {
+            SherpaModelInfo {
+                id: "x".to_string(),
+                model_type: model_type.to_string(),
+                engines: "sherpa-onnx".to_string(),
+                name: "x".to_string(),
+                language: codes
+                    .iter()
+                    .map(|c| SherpaLanguage {
+                        lang_code: (*c).to_string(),
+                        language_name: (*c).to_string(),
+                        country: String::new(),
+                    })
+                    .collect(),
+                sample_rate: 16_000,
+                num_speakers: 1,
+                quality: String::new(),
+                url: String::new(),
+                compression: true,
+                filesize_mb: 0.0,
+                license: String::new(),
+                license_url: String::new(),
+                voice_names: std::collections::BTreeMap::default(),
+            }
+        }
+        assert!(is_cjk_text_model(&info("vits", &["yue"])));
+        assert!(is_cjk_text_model(&info("vits", &["zh"])));
+        assert!(is_cjk_text_model(&info("matcha", &["cmn"])));
+        // Bilingual zh_en voices keep English figure reading.
+        assert!(!is_cjk_text_model(&info("kokoro", &["zh", "en"])));
+        // MMS keeps its own digit-word normalization.
+        assert!(!is_cjk_text_model(&info("mms", &["yue"])));
+        assert!(!is_cjk_text_model(&info("vits", &["en"])));
+        assert!(!is_cjk_text_model(&info("vits", &[])));
+    }
+
+    /// #229: pocket runaway guard — terminator appended only when
+    /// the text ends in an alphanumeric character.
+    #[test]
+    fn ensure_sentence_terminator_only_after_alphanumerics() {
+        assert_eq!(ensure_sentence_terminator("Hello"), "Hello.");
+        assert_eq!(ensure_sentence_terminator("Yes please"), "Yes please.");
+        assert_eq!(ensure_sentence_terminator("Hello."), "Hello.");
+        assert_eq!(ensure_sentence_terminator("Hello!"), "Hello!");
+        assert_eq!(ensure_sentence_terminator("Hello,"), "Hello,");
+        assert_eq!(ensure_sentence_terminator("Hello?"), "Hello?");
+        assert_eq!(ensure_sentence_terminator(""), "");
+        assert_eq!(ensure_sentence_terminator("  "), "  ");
+        assert_eq!(ensure_sentence_terminator("Hello "), "Hello.");
     }
 
     /// #201 end to end (cache-gated like the Phonon tests): the same
