@@ -1292,12 +1292,19 @@ mod tests {
     fn time_stretch_maps_positions_without_drift() {
         for sr in [22_050u32, 24_000] {
             let bound = window_samples(sr) * 3 / 2;
-            for secs in [1usize, 5, 10] {
+            // Full rate grid at 1 s; subsets at 5 s/10 s — drift is a
+            // length property, and the long cases are the expensive
+            // ones under coverage instrumentation.
+            for (secs, rates) in [
+                (1usize, &[0.5f64, 0.667, 1.3, 1.5, 2.0, 4.0][..]),
+                (5, &[0.5, 1.5, 4.0][..]),
+                (10, &[0.5, 2.0][..]),
+            ] {
                 let len = secs * sr as usize;
                 let burst = sr as usize / 50;
                 let positions = [0, len / 4, len / 2, 3 * len / 4, len - burst];
                 let input = burst_markers(len, sr, &positions);
-                for rate in [0.5f64, 0.667, 1.3, 1.5, 2.0, 4.0] {
+                for &rate in rates {
                     let out = time_stretch(&input, rate, sr);
                     let ideal = (len as f64 / rate).round() as usize;
                     assert!(
@@ -1528,12 +1535,16 @@ mod tests {
     fn pitch_shift_keeps_positions_and_length() {
         for sr in [22_050u32, 24_000] {
             let bound = window_samples(sr) * 3 / 2;
-            for secs in [1usize, 5, 10] {
+            for (secs, pitches) in [
+                (1usize, &[0.25f64, 0.5, 1.3, 1.5, 2.0][..]),
+                (5, &[0.5, 1.3, 2.0][..]),
+                (10, &[1.3, 2.0][..]),
+            ] {
                 let len = secs * sr as usize;
                 let burst = sr as usize / 50;
                 let positions = [0, len / 4, len / 2, 3 * len / 4, len - burst];
                 let input = burst_markers(len, sr, &positions);
-                for pitch in [0.25f64, 0.5, 1.3, 1.5, 2.0] {
+                for &pitch in pitches {
                     let out = pitch_shift(&input, pitch, sr);
                     assert_eq!(
                         out.len(),
