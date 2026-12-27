@@ -86,10 +86,12 @@ fn speech_end_sample(samples: &[f32], sample_rate: u32) -> u64 {
 }
 
 /// Map a position counted in a batch's own samples onto the samples handed
-/// over after volume and pitch were applied, which may have changed their
-/// number. Consecutive positions map to consecutive delivered ranges, so
-/// cutting a batch at such positions hands every delivered sample over
-/// exactly once, in order.
+/// over after volume and pitch were applied. Pitch is a duration-preserving
+/// shift, so the counts currently match and this is the identity; the
+/// mapping is kept so a future output-length-changing step cannot
+/// desynchronise word positions from audio. Consecutive positions map to
+/// consecutive delivered ranges, so cutting a batch at such positions
+/// hands every delivered sample over exactly once, in order.
 fn delivered_sample(position: u64, batch_samples: u64, out_samples: u64) -> usize {
     (position * out_samples / batch_samples) as usize
 }
@@ -1118,7 +1120,7 @@ impl SherpaOnnxEngine {
         // NEWLY generated samples — not cumulative — so audio is delivered
         // through `on_audio` while later sentences are still synthesising.
         // Volume/pitch are applied per batch (batches are sentence-aligned,
-        // so per-batch resampling for pitch doesn't seam mid-speech).
+        // so the whole-buffer pitch shift never seams mid-speech).
         //
         // Word events go out in step with each batch. A batch is a whole
         // sentence, generated before any of it is handed over, so its real
@@ -1208,10 +1210,12 @@ impl SherpaOnnxEngine {
                 if batch.is_empty() {
                     return true;
                 }
-                let processed = apply_volume_and_pitch(batch, volume_factor, pitch_factor);
+                let processed =
+                    apply_volume_and_pitch(batch, volume_factor, pitch_factor, sample_rate_out);
                 let pcm = samples_to_le_bytes(&processed);
-                // Word positions are counted in the batch's own samples.
-                // Pitch resampling changes their number on the way out.
+                // Word positions are counted in the batch's own samples;
+                // `delivered_sample` maps them onto the delivered length
+                // (identity while pitch preserves duration).
                 let batch_samples = batch.len() as u64;
                 let out_samples = processed.len() as u64;
                 let mut hand_over = |from: u64, to: u64| {
@@ -1321,7 +1325,12 @@ impl SherpaOnnxEngine {
                     }),
                 )
                 .ok_or_else(|| TtsError("SherpaOnnx synthesis returned no audio".into()))?;
-            let processed = apply_volume_and_pitch(audio.samples(), volume_factor, pitch_factor);
+            let processed = apply_volume_and_pitch(
+                audio.samples(),
+                volume_factor,
+                pitch_factor,
+                audio.sample_rate().unsigned_abs(),
+            );
             // #120: in-process playback first — no subprocess, no
             // temp file, no console flash in GUI apps
             #[cfg(windows)]
@@ -1494,40 +1503,24 @@ impl TtsEngine for SherpaOnnxEngine {
 
 /// Apply volume scaling and pitch shifting to a buffer of f32 samples.
 ///
-/// Volume is a straightforward linear scale. Pitch shifting uses simple
-/// linear-interpolation resampling — it does change duration slightly, but it
-/// is the cheapest DSP approach that doesn't pull in an FFT dependency. The
-/// shift is a no-op when both factors are 1.0.
-fn apply_volume_and_pitch(samples: &[f32], volume: f32, pitch: f32) -> Vec<f32> {
+/// Volume is a straightforward linear scale. Pitch uses the shared
+/// duration-preserving shift (`engine::pitch_shift`: resample +
+/// WSOLA stretch back) — output length always equals input length,
+/// so word-timing estimates stay aligned. No-op at pitch 1.0.
+fn apply_volume_and_pitch(samples: &[f32], volume: f32, pitch: f32, sample_rate: u32) -> Vec<f32> {
     if samples.is_empty() {
         return Vec::new();
     }
-    // First resample for pitch (changes length).
-    let resampled: Vec<f32> = if (pitch - 1.0).abs() > f32::EPSILON {
-        #[allow(clippy::cast_precision_loss)]
-        let out_len = ((samples.len() as f32) / pitch).round().max(1.0) as usize;
-        let mut out = Vec::with_capacity(out_len);
-        #[allow(clippy::cast_precision_loss)]
-        let step = (samples.len() as f32) / out_len as f32;
-        let mut idx = 0.0f32;
-        while (idx as usize) < samples.len() {
-            let i = idx as usize;
-            #[allow(clippy::cast_precision_loss)]
-            let frac = idx - i as f32;
-            let next = samples.get(i + 1).copied().unwrap_or(samples[i]);
-            let v = samples[i] * (1.0 - frac) + next * frac;
-            out.push(v);
-            idx += step;
-        }
-        out
+    #[allow(clippy::cast_precision_loss)]
+    let shifted = if (pitch - 1.0).abs() > f32::EPSILON {
+        crate::engine::pitch_shift(samples, f64::from(pitch), sample_rate)
     } else {
         samples.to_vec()
     };
-    // Then scale amplitude for volume.
     if (volume - 1.0).abs() > f32::EPSILON {
-        resampled.iter().map(|&s| s * volume).collect()
+        shifted.iter().map(|&s| s * volume).collect()
     } else {
-        resampled
+        shifted
     }
 }
 
@@ -2925,7 +2918,9 @@ mod tests {
 
     #[test]
     fn cut_positions_map_onto_the_delivered_samples_without_gaps() {
-        // Unchanged, stretched (pitch up) and squeezed (pitch down) audio.
+        // Unchanged, stretched (pitch up) and squeezed (pitch down) audio —
+        // pitch preserves duration today, but the mapping must stay
+        // gap-free for any output length.
         for (batch, out) in [(1000_u64, 1000_u64), (1000, 1500), (1000, 743), (997, 1)] {
             let cuts = [0_u64, 1, 3, 250, 600, batch];
             let pieces: Vec<(usize, usize)> = cuts
@@ -3000,7 +2995,7 @@ mod tests {
     #[test]
     fn test_apply_volume_and_pitch_identity() {
         let samples = [0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let out = apply_volume_and_pitch(&samples, 1.0, 1.0);
+        let out = apply_volume_and_pitch(&samples, 1.0, 1.0, 22_050);
         assert_eq!(out.len(), samples.len());
         for (a, b) in samples.iter().zip(out.iter()) {
             assert!((a - b).abs() < f32::EPSILON);
@@ -3010,7 +3005,7 @@ mod tests {
     #[test]
     fn test_apply_volume_scales_amplitude() {
         let samples = [0.5_f32, -0.5];
-        let out = apply_volume_and_pitch(&samples, 2.0, 1.0);
+        let out = apply_volume_and_pitch(&samples, 2.0, 1.0, 22_050);
         assert!((out[0] - 1.0).abs() < f32::EPSILON);
         assert!((out[1] - (-1.0)).abs() < f32::EPSILON);
     }
@@ -3018,26 +3013,65 @@ mod tests {
     #[test]
     fn test_apply_volume_zero_silences() {
         let samples = [0.5_f32, -0.25, 0.8];
-        let out = apply_volume_and_pitch(&samples, 0.0, 1.0);
+        let out = apply_volume_and_pitch(&samples, 0.0, 1.0, 22_050);
         for s in &out {
             assert!(s.abs() < f32::EPSILON);
         }
     }
 
     #[test]
-    fn test_apply_pitch_changes_length() {
-        // Pitch > 1.0 shortens the buffer (fewer samples); pitch < 1.0 lengthens.
-        let samples = vec![0.5_f32; 100];
-        let shorter = apply_volume_and_pitch(&samples, 1.0, 2.0);
-        let longer = apply_volume_and_pitch(&samples, 1.0, 0.5);
-        assert!(shorter.len() < samples.len());
-        assert!(longer.len() > samples.len());
+    fn test_apply_pitch_preserves_length() {
+        // Duration-preserving shift on a real-length signal: length is
+        // unchanged at any pitch, the audio actually changes, and the
+        // level is kept (the shift is a normalised overlap-add).
+        let sr = 22_050;
+        let samples: Vec<f32> = (0..sr)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = 2.0 * std::f32::consts::PI * 200.0 * i as f32 / sr as f32;
+                phase.sin()
+            })
+            .collect();
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        // Zero-crossing fundamental over the steady middle half.
+        #[allow(clippy::cast_precision_loss)]
+        let freq = |x: &[f32]| {
+            let mid = &x[x.len() / 4..x.len() * 3 / 4];
+            let crossings = mid
+                .windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count();
+            crossings as f32 / (2.0 * mid.len() as f32 / sr as f32)
+        };
+        for pitch in [2.0_f32, 0.5, 1.5] {
+            let out = apply_volume_and_pitch(&samples, 1.0, pitch, sr);
+            assert_eq!(out.len(), samples.len(), "pitch {pitch}: length");
+            assert_ne!(out, samples, "pitch {pitch}: the audio changes");
+            assert!(
+                (peak(&out) - 1.0).abs() < 0.1,
+                "pitch {pitch}: level kept, peak {}",
+                peak(&out)
+            );
+            let want = 200.0 * pitch;
+            assert!(
+                (freq(&out) - want).abs() < want * 0.15,
+                "pitch {pitch}: fundamental {} Hz, want ~{want}",
+                freq(&out)
+            );
+        }
+        // A sub-frame input passes through the stretch's floor
+        // unchanged in length.
+        let blip = vec![0.5f32; 100];
+        assert_eq!(
+            apply_volume_and_pitch(&blip, 1.0, 2.0, sr).len(),
+            blip.len()
+        );
     }
 
     #[test]
     fn test_apply_volume_and_pitch_empty_input() {
-        assert_eq!(apply_volume_and_pitch(&[], 1.0, 1.0).first(), None);
-        assert_eq!(apply_volume_and_pitch(&[], 2.0, 0.5).first(), None);
+        assert_eq!(apply_volume_and_pitch(&[], 1.0, 1.0, 22_050).first(), None);
+        assert_eq!(apply_volume_and_pitch(&[], 2.0, 0.5, 22_050).first(), None);
     }
 
     #[test]

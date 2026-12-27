@@ -48,8 +48,12 @@
 //!
 //! # Rate, pitch, volume
 //! **rate** is coupled into the duration prior (rate 2.0 ≈ half-length
-//! output). **pitch** has no pipeline control and is ignored. **volume**
-//! is linear PCM gain (clamped 0–4×) applied before delivery.
+//! output). **pitch** has no pipeline control and is applied as a
+//! duration-preserving WSOLA post-shift: with an audio sink the streamed
+//! PCM is collected, shifted, then replayed in step with the estimated
+//! boundaries (audio up to each word, then the word), so a pitch request
+//! trades progressivity for aligned events. **volume** is linear PCM
+//! gain (clamped 0–4×) applied before delivery.
 
 use crate::engine::TtsEngine;
 use crate::omnivoice_local_support::{
@@ -508,6 +512,56 @@ fn plain_text_for_omnivoice(text: &str) -> String {
     text.to_string()
 }
 
+/// Replay a shifted PCM16 buffer (24 kHz) in step with duration-
+/// anchored estimated boundaries: the audio up to each word, then the
+/// word — the in-step pattern the other buffered paths use, so a host
+/// placing events at the current audio position keeps words aligned.
+/// `boundaries` carries the callback and the utterance's duration (the
+/// shift preserves it, so estimates over the delivered length stay
+/// aligned). `stopped` is checked between audio pieces and before
+/// every event; a stop ends the replay there, remainder dropped.
+#[allow(clippy::cast_precision_loss)]
+fn replay_shifted_in_step(
+    pcm: &[u8],
+    plain: &str,
+    boundaries: Option<(crate::engine::OnBoundaryCallback<'_>, f32)>,
+    on_audio: &mut dyn FnMut(&[u8]),
+    stopped: &dyn Fn() -> bool,
+) {
+    let boundaries = boundaries.map(|(bcb, total_secs)| {
+        (
+            bcb,
+            crate::engine::weighted_boundaries_scaled(plain, total_secs),
+        )
+    });
+    let mut delivered = 0usize; // bytes
+    let mut deliver_to = |pos: usize| -> bool {
+        let pos = pos.min(pcm.len()).max(delivered);
+        for chunk in pcm[delivered..pos].chunks(7200) {
+            if stopped() {
+                return false;
+            }
+            on_audio(chunk);
+        }
+        delivered = pos;
+        !stopped()
+    };
+    if let Some((bcb, boundaries)) = boundaries {
+        for b in &boundaries {
+            // 24 kHz PCM16 = 48 bytes per ms (u64: no 32-bit overflow
+            // on a long utterance).
+            let pos = usize::try_from(b.offset.saturating_mul(48)).unwrap_or(usize::MAX);
+            if !deliver_to(pos) {
+                return;
+            }
+            let start = b.offset as f32 / 1000.0;
+            let end = (b.offset + b.duration) as f32 / 1000.0;
+            bcb(&b.text, start, end, -1, -1, true);
+        }
+    }
+    deliver_to(usize::MAX);
+}
+
 impl TtsEngine for OmniVoiceLocalEngine {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn speak(
@@ -515,7 +569,7 @@ impl TtsEngine for OmniVoiceLocalEngine {
         text: &str,
         voice: Option<&str>,
         rate: f32,
-        _pitch: f32,
+        pitch: f32,
         volume: f32,
         on_audio: Option<crate::engine::OnAudioCallback>,
         on_boundary: Option<crate::engine::OnBoundaryCallback>,
@@ -539,23 +593,64 @@ impl TtsEngine for OmniVoiceLocalEngine {
         let accent_instruct = voice_sel.and_then(bcp47_region_to_instruct);
 
         // Streaming route (#151 P5): with an on_audio sink, chunks are
-        // converted + delivered as the runtime emits them.
+        // converted + delivered as the runtime emits them. A pitch
+        // request has no pipeline control, so it collects the
+        // streamed PCM, applies the duration-preserving shift, then
+        // replays audio and estimated boundaries in step.
         if let Some(cb) = on_audio {
             let gain = volume.clamp(0.0, 4.0);
-            let mut state =
-                crate::omnivoice_stream::OvStreamState::new(cb, gain, Some(&self.cancel_requested));
-            self.synthesize_ov(
-                &plain,
-                lang_opt,
-                rate,
-                accent_instruct.as_deref(),
-                Some(&mut state),
-            )
-            .map_err(|e| TtsError(format!("omnivoice-local: {e}")))?;
+            let pitch_active = (pitch - 1.0).abs() > f32::EPSILON;
+            let mut collected: Vec<u8> = Vec::new();
+            let total_samples = {
+                let mut sink = |bytes: &[u8]| {
+                    if pitch_active {
+                        collected.extend_from_slice(bytes);
+                    } else {
+                        cb(bytes);
+                    }
+                };
+                let mut state = crate::omnivoice_stream::OvStreamState::new(
+                    &mut sink,
+                    gain,
+                    Some(&self.cancel_requested),
+                );
+                self.synthesize_ov(
+                    &plain,
+                    lang_opt,
+                    rate,
+                    accent_instruct.as_deref(),
+                    Some(&mut state),
+                )
+                .map_err(|e| TtsError(format!("omnivoice-local: {e}")))?;
+                state.total_samples
+            };
+            // The shift buffers everything, so on `stop()` nothing has
+            // been delivered yet: drop the collected audio and skip
+            // the boundaries (phonon buffered-path precedent — playing
+            // a stopped utterance back would defeat the stop action).
+            // Otherwise replay audio and estimated boundaries in step;
+            // a stop that lands during the replay ends it there.
+            if pitch_active {
+                if !self.cancel_requested.load(Ordering::Relaxed) {
+                    let shifted = crate::engine::pitch_shift_pcm16(&collected, pitch, 24_000);
+                    let boundaries = on_boundary.map(|bcb| {
+                        let total_secs = total_samples as f32 / 24_000.0;
+                        (bcb, total_secs)
+                    });
+                    replay_shifted_in_step(
+                        &shifted,
+                        &plain,
+                        boundaries,
+                        &mut |chunk: &[u8]| cb(chunk),
+                        &|| self.cancel_requested.load(Ordering::Relaxed),
+                    );
+                }
+                return Ok(());
+            }
             // Duration-anchored word boundaries over the delivered
             // audio (estimated, as in the buffered path).
             if let Some(bcb) = on_boundary {
-                let total_secs = state.total_samples as f32 / 24_000.0;
+                let total_secs = total_samples as f32 / 24_000.0;
                 if total_secs > 0.0 {
                     let boundaries = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
                     for b in &boundaries {
@@ -568,26 +663,19 @@ impl TtsEngine for OmniVoiceLocalEngine {
             return Ok(());
         }
 
-        // Buffered route (no sink): full audio, then conversion.
+        // Buffered route (no sink): boundaries only. Every `Some` sink
+        // took the streaming branch above, so the audio here is never
+        // delivered — only its length anchors the estimates (a pitch
+        // shift would preserve it, so pitch needs no handling here).
         let pcm_f32 = self
             .synthesize_ov(&plain, lang_opt, rate, accent_instruct.as_deref(), None)
             .map_err(|e| TtsError(format!("omnivoice-local: {e}")))?;
 
-        // Volume: linear PCM gain (clamped)
-        let pcm_f32: Vec<f32> = if (volume - 1.0).abs() > f32::EPSILON {
-            let g = volume.clamp(0.0, 4.0);
-            pcm_f32.iter().map(|s| (s * g).clamp(-1.0, 1.0)).collect()
-        } else {
-            pcm_f32
-        };
-
-        // `on_audio` is always None on this route — every `Some` sink
-        // took the streaming branch above and returned — so no PCM16
-        // conversion or chunked delivery happens here (loop-review
-        // finding: the old conversion + 7200-byte loop was unreachable
-        // dead code).
-
-        // Duration-anchored word boundaries (syllable-weighted)
+        // Duration-anchored word boundaries (syllable-weighted) over
+        // the generated length. `on_audio` is always None here, so no
+        // PCM16 conversion or chunked delivery follows (a loop review
+        // removed that unreachable code, and with it the pointless
+        // volume pass over a buffer nobody hears).
         if let Some(cb) = on_boundary {
             let total_secs = pcm_f32.len() as f32 / 24_000.0;
             let boundaries = crate::engine::weighted_boundaries_scaled(&plain, total_secs);
@@ -743,9 +831,116 @@ mod tests {
     }
 }
 
+/// Pure tests for the pitch replay (no runtime needed).
+#[cfg(test)]
+mod replay_in_step_tests {
+    use super::replay_shifted_in_step;
+
+    /// The replay is in step — the audio up to each word, then the
+    /// word, every byte exactly once — and a stop between pieces ends
+    /// it: nothing further is handed over or fired.
+    #[test]
+    fn replay_is_in_step_and_honours_stop() {
+        let pcm = vec![0u8; 48_000]; // 1 s of 24 kHz PCM16
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let audio_log = std::rc::Rc::clone(&log);
+        let word_log = std::rc::Rc::clone(&log);
+        replay_shifted_in_step(
+            &pcm,
+            "one two three",
+            Some((
+                &mut move |w: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
+                    word_log.borrow_mut().push(format!("word {w} {start}"));
+                },
+                1.0,
+            )),
+            &mut move |chunk: &[u8]| {
+                audio_log
+                    .borrow_mut()
+                    .push(format!("audio {}", chunk.len()));
+            },
+            &|| false,
+        );
+        let log = log.borrow();
+        let words: Vec<(String, f32)> = log
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("word ")
+                    .and_then(|w| w.rsplit_once(' '))
+                    .and_then(|(w, s)| s.parse::<f32>().ok().map(|s| (w.to_string(), s)))
+            })
+            .collect();
+        assert_eq!(words.len(), 3, "three estimated words: {log:?}");
+        let mut seen = 0usize;
+        for (word, start) in &words {
+            let at = log
+                .iter()
+                .position(|e| e == &format!("word {word} {start}"))
+                .expect("logged");
+            let before: usize = log[..at]
+                .iter()
+                .filter_map(|e| {
+                    e.strip_prefix("audio ")
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
+                .sum();
+            #[allow(clippy::cast_precision_loss)]
+            let want = ((start * 1000.0) as usize * 48).min(48_000);
+            assert_eq!(before, want.max(seen), "audio before {word:?}");
+            seen = before;
+        }
+        let last = log.iter().rposition(|e| e.starts_with("word ")).unwrap();
+        let after: usize = log[last + 1..]
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("audio ")
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum();
+        assert_eq!(seen + after, 48_000, "every byte delivered once");
+
+        // Stopped before the replay: nothing at all.
+        let mut pieces = 0;
+        let mut words = 0;
+        replay_shifted_in_step(
+            &pcm,
+            "one two three",
+            Some((
+                &mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1,
+                1.0,
+            )),
+            &mut |_| pieces += 1,
+            &|| true,
+        );
+        assert_eq!((pieces, words), (0, 0));
+
+        // A stop landing inside the first audio piece ends the replay
+        // there: no later piece, no later word.
+        let stopped = std::cell::Cell::new(false);
+        let mut pieces = 0;
+        let mut words = 0;
+        replay_shifted_in_step(
+            &pcm,
+            "one two three",
+            Some((
+                &mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1,
+                1.0,
+            )),
+            &mut |_| {
+                pieces += 1;
+                stopped.set(true);
+            },
+            &|| stopped.get(),
+        );
+        assert_eq!(pieces, 1);
+        assert_eq!(words, 1, "only the word at 0 ms (before any audio) fired");
+    }
+}
+
 #[cfg(test)]
 mod gh64_language_fallback {
-    use super::*;
+    use super::{OmniVoiceLocalEngine, OmniVoiceLocalParams};
+    use crate::engine::TtsEngine;
 
     /// Engine-level tests need `ov_init` to succeed, which requires
     /// loadable model files. Against the REAL runtime only real
@@ -783,6 +978,90 @@ mod gh64_language_fallback {
             result.is_ok(),
             "auto-detect fallback must rescue an unknown language: {result:?}"
         );
+    }
+
+    /// Pitch: the streamed PCM is collected, shifted duration-preserving
+    /// and replayed in step with the estimated boundaries — the audio up
+    /// to each word, then the word — and the delivered length is the
+    /// unchanged stream length (stub: 1 s of silence = 48_000 bytes).
+    #[test]
+    fn pitch_shift_replays_audio_and_boundaries_in_step() {
+        let Some(engine) = maybe_engine_with_language("en") else {
+            eprintln!("skipping: OMNIVOICE_TEST_MODEL/CODEC not set");
+            return;
+        };
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let audio_log = std::rc::Rc::clone(&log);
+        let word_log = std::rc::Rc::clone(&log);
+        engine
+            .speak(
+                "one two three",
+                None,
+                1.0,
+                1.5,
+                1.0,
+                Some(&mut move |pcm: &[u8]| {
+                    audio_log.borrow_mut().push(format!("audio {}", pcm.len()));
+                }),
+                Some(
+                    &mut move |w: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
+                        word_log.borrow_mut().push(format!("word {w} {start}"));
+                    },
+                ),
+                None,
+            )
+            .expect("pitch utterance");
+        let log = log.borrow();
+        let total: usize = log
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("audio ")
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum();
+        assert_eq!(total, 48_000, "duration preserved (1 s of 24 kHz PCM16)");
+        let words: Vec<(String, f32)> = log
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("word ")
+                    .and_then(|w| w.rsplit_once(' '))
+                    .and_then(|(w, s)| s.parse::<f32>().ok().map(|s| (w.to_string(), s)))
+            })
+            .collect();
+        assert_eq!(words.len(), 3, "three estimated words: {log:?}");
+        // Cumulative audio handed over before each word = its offset
+        // (48 bytes per ms at 24 kHz PCM16), clamped to the stream.
+        let mut seen = 0usize;
+        for (word, start) in &words {
+            let at = log
+                .iter()
+                .position(|e| e == &format!("word {word} {start}"))
+                .expect("logged");
+            let before: usize = log[..at]
+                .iter()
+                .filter_map(|e| {
+                    e.strip_prefix("audio ")
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
+                .sum();
+            #[allow(clippy::cast_precision_loss)]
+            let want = ((start * 1000.0) as usize * 48).min(total);
+            assert_eq!(before, want.max(seen), "audio before {word:?}");
+            seen = before;
+        }
+        // The trailing audio after the last word completes the stream.
+        let last = log
+            .iter()
+            .rposition(|e| e.starts_with("word "))
+            .expect("a word");
+        let after: usize = log[last + 1..]
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("audio ")
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum();
+        assert_eq!(seen + after, total);
     }
 
     /// #179: the C ABI's voice JSON carries the runtime's FULL language

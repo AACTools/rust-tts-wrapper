@@ -929,46 +929,75 @@ fn stop_without_active_synthesis_is_safe() {
     engine.stop().expect("stop should not error");
 }
 
-// ===== Cross-model: pitch shift changes sample count =====
+// ===== Cross-model: pitch shift preserves duration =====
+
+/// Zero-crossing rate per sample of a PCM16 buffer — a crude pitch
+/// proxy that rises with a pitch shift while two generations of the
+/// same text at the same pitch agree within a few percent.
+fn zero_crossing_rate(pcm: &[u8]) -> f64 {
+    let s: Vec<f32> = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| f32::from(i16::from_le_bytes(*c)))
+        .collect();
+    let n = s
+        .windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count();
+    n as f64 / (2.0 * s.len() as f64)
+}
 
 #[test]
 #[ignore]
-fn pitch_shift_changes_sample_count() {
-    // apply_volume_and_pitch uses linear-interpolation resampling for pitch,
-    // so pitch != 1.0 must change the output sample count.
+fn pitch_shift_preserves_duration_and_raises_pitch() {
+    // apply_volume_and_pitch uses the shared duration-preserving WSOLA
+    // shift (resample + stretch back), so pitch != 1.0 must deliver the
+    // SAME number of bytes — word timings stay valid — while the audio
+    // itself differs. The old plain resampling changed the count and
+    // desynchronised every boundary after the first.
     let id = model_id("SHERPA_VITS_MODEL", "piper-en_US-amy-low");
     let engine = engine_for(&id);
     let text = "Pitch shift measurement.";
 
-    let normal = {
-        let n = Arc::new(Mutex::new(0usize));
-        let nc = n.clone();
+    let collect = |pitch: f32| {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let b = buf.clone();
         let mut cb = move |c: &[u8]| {
-            *nc.lock().unwrap() += c.len();
+            b.lock().unwrap().extend_from_slice(c);
         };
         engine
-            .speak(text, None, 1.0, 1.0, 1.0, Some(&mut cb), None, None)
+            .speak(text, None, 1.0, pitch, 1.0, Some(&mut cb), None, None)
             .unwrap();
-        let v = *n.lock().unwrap();
+        let v = buf.lock().unwrap().clone();
         v
     };
 
-    let shifted = {
-        let s = Arc::new(Mutex::new(0usize));
-        let sc = s.clone();
-        let mut cb = move |c: &[u8]| {
-            *sc.lock().unwrap() += c.len();
-        };
-        engine
-            .speak(text, None, 1.0, 2.0, 1.0, Some(&mut cb), None, None)
-            .unwrap();
-        let v = *s.lock().unwrap();
-        v
-    };
-
-    assert_ne!(
-        normal, shifted,
-        "pitch=2.0 ({shifted} bytes) must differ from pitch=1.0 ({normal} bytes)"
+    let normal = collect(1.0);
+    let shifted = collect(2.0);
+    assert!(!normal.is_empty(), "pitch=1.0 produced audio");
+    // VITS sampling is stochastic (no seed in the generation config),
+    // so two utterances differ a few percent in length run to run; the
+    // duration-preserving shift keeps the ratio near 1 where plain
+    // resampling gave ~0.5. The exact per-batch invariant (output
+    // length == input length) is covered by the engine's unit tests.
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = shifted.len() as f64 / normal.len() as f64;
+    assert!(
+        (ratio - 1.0).abs() < 0.2,
+        "pitch=2.0 must preserve duration within sampling variance (ratio {ratio:.3}: {} vs {} bytes)",
+        shifted.len(),
+        normal.len()
+    );
+    // And the audio really is higher-pitched: the zero-crossing rate
+    // rises by at least 10 % (measured 1.20-1.36 at pitch 2 on this
+    // model, against 0.91-1.03 between two unshifted generations; it
+    // is not ~2 because unvoiced segments do not scale and the
+    // anti-alias filter trims the top octave).
+    let zcr_ratio = zero_crossing_rate(&shifted) / zero_crossing_rate(&normal);
+    assert!(
+        zcr_ratio > 1.1,
+        "pitch=2.0 must raise the pitch (zero-crossing ratio {zcr_ratio:.3})"
     );
 }
 

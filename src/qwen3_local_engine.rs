@@ -12,6 +12,11 @@
 //!
 //! Output: PCM16 LE mono 24 kHz (`on_audio`), word boundaries are
 //! duration-scaled estimates (the C++ pipeline exposes no timestamps).
+//! `rate` and `pitch` have no C++ control: both are applied as shared
+//! WSOLA post-processing (rate a pitch-preserving stretch, pitch a
+//! duration-preserving shift) on the batch route — a request for
+//! either switches streaming delivery to batch, and boundaries are
+//! scaled onto the delivered length. `volume` is a linear PCM gain.
 //!
 //! # Cloning (2026-11 library: both routes)
 //! `icl:<wav>|<transcript>` — in-context cloning (embedding +
@@ -25,7 +30,10 @@
 //! route and deliver batch. SSML-with-breaks segments synthesize
 //! per-segment batch.
 
-use crate::engine::{strip_ssml_to_text, weighted_boundaries_scaled, TtsEngine};
+use crate::engine::{
+    pitch_shift_pcm16, strip_ssml_to_text, time_stretch_pcm16, weighted_boundaries_scaled,
+    TtsEngine,
+};
 use crate::qwen3_local_support::{
     apply_gain, decode_embedding, id_to_iso639_3, language_id_for, supported_languages,
     EMBEDDING_SIZE,
@@ -338,6 +346,10 @@ impl Qwen3LocalEngine {
             ref_code_path: std::ptr::null(),
         };
         unsafe { qwen3_tts_default_params(std::ptr::addr_of_mut!(params)) };
+        // Upstream default_params RESETS n_threads to 4 (and create's
+        // argument is ignored — the count is per-call via params), so
+        // the credential must be re-applied here or `threads` is a no-op.
+        params.n_threads = threads;
         // Credential overrides after defaults.
         if let Some(t) = credentials.get("temperature").and_then(|v| v.parse().ok()) {
             params.temperature = t;
@@ -605,8 +617,142 @@ fn ssml_segments_for_qwen(text: &str) -> Option<Vec<crate::ssml_expand::SsmlSegm
     None
 }
 
+/// Hand `ms` of silence (PCM16 zeros at `sample_rate`) to the audio callback in
+/// the usual 7200-byte pieces. Returns `false` when stop() cut it
+/// short (checked between pieces).
+fn deliver_silence(
+    ms: u32,
+    sample_rate: u32,
+    on_audio: &mut Option<crate::engine::OnAudioCallback<'_>>,
+) -> bool {
+    let bytes = (ms as usize * sample_rate as usize / 1000) * 2;
+    if let Some(cb) = on_audio.as_mut() {
+        for chunk in vec![0u8; bytes].chunks(7200) {
+            if qwen_cancel_requested() {
+                return false;
+            }
+            cb(chunk);
+        }
+    }
+    !qwen_cancel_requested()
+}
+
+/// Linear gain on an owned PCM16 buffer when it is not unity (no
+/// copy otherwise).
+#[must_use]
+fn apply_gain_if(pcm: Vec<u8>, gain: f32) -> Vec<u8> {
+    if (gain - 1.0).abs() > f32::EPSILON {
+        apply_gain(&pcm, gain)
+    } else {
+        pcm
+    }
+}
+
+/// Estimated word boundaries over `total_secs`, fired through `cb`.
+/// No timestamps come out of the C++ pipeline (investigated: the
+/// talker exposes no word-alignment signal), so offsets are -1 per the
+/// callback contract; word shape comes from syllable/pause weights
+/// rescaled onto the exact duration.
+fn fire_estimated_boundaries(
+    plain: &str,
+    total_secs: f32,
+    cb: crate::engine::OnBoundaryCallback<'_>,
+) {
+    for b in weighted_boundaries_scaled(plain, total_secs) {
+        fire_estimated_boundaries_step(&b.text, b.offset, b.duration, 0.0, &mut *cb);
+    }
+}
+
+/// Deliver a whole PCM16 buffer in step with its estimated boundaries:
+/// the audio up to each word, then the word — the in-step pattern the
+/// other buffered paths use, so a host that places events at the
+/// current audio position keeps words aligned with sound. `offset_secs`
+/// shifts the reported times (SSML segments after the first). `stop()`
+/// is checked between pieces and before each event; returns `false`
+/// when a stop cut the delivery short.
+fn deliver_batch_in_step(
+    pcm: &[u8],
+    plain: &str,
+    sample_rate: i32,
+    offset_secs: f32,
+    on_audio: &mut Option<crate::engine::OnAudioCallback<'_>>,
+    on_boundary: &mut Option<crate::engine::OnBoundaryCallback<'_>>,
+) -> bool {
+    let boundaries = on_boundary.is_some().then(|| {
+        #[allow(clippy::cast_precision_loss)]
+        let total_secs = pcm.len() as f32 / (f64::from(sample_rate.max(1)) * 2.0) as f32;
+        weighted_boundaries_scaled(plain, total_secs)
+    });
+    let sr = u64::try_from(sample_rate.max(1)).unwrap_or(1);
+    #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
+    let offset_ms = (offset_secs * 1000.0) as u64;
+    let mut delivered = 0usize; // bytes
+    let mut deliver_to = |pos: usize| -> bool {
+        let pos = pos.min(pcm.len()).max(delivered);
+        for chunk in pcm[delivered..pos].chunks(7200) {
+            if qwen_cancel_requested() {
+                return false;
+            }
+            if let Some(cb) = on_audio.as_mut() {
+                cb(chunk);
+            }
+        }
+        delivered = pos;
+        true
+    };
+    if let Some((bcb, boundaries)) = on_boundary.as_deref_mut().zip(boundaries) {
+        for b in &boundaries {
+            // Bytes per millisecond at this rate, in u64 so a long
+            // utterance cannot overflow a 32-bit target.
+            let pos = usize::try_from((offset_ms + b.offset) * sr * 2 / 1000).unwrap_or(usize::MAX);
+            if !deliver_to(pos) || qwen_cancel_requested() {
+                return false;
+            }
+            fire_estimated_boundaries_step(&b.text, b.offset, b.duration, offset_secs, bcb);
+        }
+    }
+    deliver_to(usize::MAX)
+}
+
+/// One estimated boundary (no source offsets: -1 per the contract).
+#[allow(clippy::type_complexity)]
+fn fire_estimated_boundaries_step(
+    text: &str,
+    offset: u64,
+    duration: u64,
+    offset_secs: f32,
+    cb: &mut (dyn FnMut(&str, f32, f32, i32, i32, bool) + '_),
+) {
+    #[allow(clippy::cast_precision_loss)]
+    let start = offset_secs + offset as f32 / 1000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let end = offset_secs + (offset + duration) as f32 / 1000.0;
+    cb(text, start, end, -1, -1, true);
+}
+
+/// Batch post-processing the C++ pipeline has no control for: rate
+/// as a pitch-preserving WSOLA stretch (length ~1/rate), pitch as a
+/// duration-preserving shift, then the linear volume gain. All three
+/// are identity copies at 1.0.
+#[allow(clippy::cast_sign_loss)]
+fn post_process_pcm16(pcm: &[u8], sample_rate: i32, rate: f32, pitch: f32, gain: f32) -> Vec<u8> {
+    let sr = sample_rate.max(1) as u32;
+    let out = time_stretch_pcm16(pcm, rate, sr);
+    let out = pitch_shift_pcm16(&out, pitch, sr);
+    if (gain - 1.0).abs() > f32::EPSILON {
+        apply_gain(&out, gain)
+    } else {
+        out
+    }
+}
+
 /// Synthesise a list of segments with silence gaps between them,
 /// concatenating the PCM and firing marks at segment boundaries.
+/// Within each segment audio and estimated boundaries are delivered
+/// in step (offset by the accumulated segment time), like the
+/// whole-utterance batch route; marks fire at segment starts. A
+/// stop() is honoured between segments, after each synthesis, between
+/// audio pieces, and during break silence.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 #[cfg(feature = "ssml-expand")]
 fn speak_segments(
@@ -614,71 +760,84 @@ fn speak_segments(
     segments: &[crate::ssml_expand::SsmlSegment],
     voice: Option<&str>,
     rate: f32,
+    pitch: f32,
     volume: f32,
     mut on_audio: Option<crate::engine::OnAudioCallback<'_>>,
     mut on_boundary: Option<crate::engine::OnBoundaryCallback<'_>>,
     mut on_mark: Option<crate::engine::OnMarkCallback<'_>>,
 ) -> TtsResult<()> {
-    let sr = 24_000u32;
-    let mut all_pcm: Vec<i16> = Vec::new();
+    // The pipeline's rate (24 kHz today, taken from synthesis results
+    // as they arrive); silence before the first segment uses it too.
+    let mut sr = 24_000u32;
+    let gain = volume.clamp(0.0, 4.0);
     let mut offset_secs: f32 = 0.0;
 
     for seg in segments {
+        // stop() between segments (each is an uninterruptible call).
+        if qwen_cancel_requested() {
+            return Ok(());
+        }
         // fire marks at this segment's start
         if let Some(cb) = on_mark.as_mut() {
             for name in &seg.marks {
                 cb(name, offset_secs, offset_secs, -1);
             }
         }
+        // a mark callback may have pressed stop
+        if qwen_cancel_requested() {
+            return Ok(());
+        }
 
         if seg.text.is_empty() {
-            // pure break segment — just add silence
-            let silence_samples = (seg.pause_after_ms as f32 / 1000.0 * sr as f32) as usize;
-            all_pcm.extend(std::iter::repeat_n(0i16, silence_samples));
-            offset_secs += silence_samples as f32 / sr as f32;
+            // pure break segment: silence only (a stop mid-break ends it)
+            if !deliver_silence(seg.pause_after_ms, sr, &mut on_audio) {
+                return Ok(());
+            }
+            offset_secs += seg.pause_after_ms as f32 / 1000.0;
             continue;
         }
 
         // synthesise this segment
         let seg_text = seg.text.as_str();
-        let (pcm_bytes, _pcm_rate, _n) =
+        let (pcm_bytes, pcm_rate, _n) =
             engine.synthesize_to_pcm16(seg_text, voice, engine.params.clone())?;
+        sr = u32::try_from(pcm_rate.max(1)).unwrap_or(24_000);
+        // stop() during the (uninterruptible) call: drop this segment
+        // undelivered, like the batch routes.
+        if qwen_cancel_requested() {
+            return Ok(());
+        }
+        // Rate stretch / pitch shift / gain per segment. A stretch
+        // changes the length, so seg_dur — and with it the
+        // boundaries and the running offset — follows the delivered
+        // audio.
+        let pcm_bytes = post_process_pcm16(&pcm_bytes, pcm_rate, rate, pitch, gain);
         let seg_dur = pcm_bytes.len() as f32 / (sr as f32 * 2.0);
 
-        // deliver audio chunk (pcm_bytes are already LE i16 bytes)
-        if let Some(cb) = on_audio.as_mut() {
-            for chunk in pcm_bytes.chunks(7200) {
-                cb(chunk);
-            }
+        // deliver this segment in step (offset by accumulated time);
+        // a stop() between pieces ends the utterance here
+        if !deliver_batch_in_step(
+            &pcm_bytes,
+            seg_text,
+            pcm_rate,
+            offset_secs,
+            &mut on_audio,
+            &mut on_boundary,
+        ) {
+            return Ok(());
         }
 
-        // fire boundaries for this segment, offset by accumulated time
-        if let Some(cb) = on_boundary.as_mut() {
-            let boundaries = crate::engine::weighted_boundaries_scaled(seg_text, seg_dur);
-            for b in &boundaries {
-                let start = offset_secs + b.offset as f32 / 1000.0;
-                let end = offset_secs + (b.offset + b.duration) as f32 / 1000.0;
-                cb(&b.text, start, end, -1, -1, true);
-            }
-        }
-
-        // append the i16 samples (from LE bytes)
-        for pair in pcm_bytes.as_chunks::<2>().0 {
-            let lo = u16::from(pair[0]);
-            let hi = u16::from(pair[1]);
-            all_pcm.push((lo | (hi << 8)) as i16);
-        }
         offset_secs += seg_dur;
 
-        // insert silence for the break
+        // the break after this segment: real silence
         if seg.pause_after_ms > 0 {
-            let silence_samples = (seg.pause_after_ms as f32 / 1000.0 * sr as f32) as usize;
-            all_pcm.extend(std::iter::repeat_n(0i16, silence_samples));
-            offset_secs += silence_samples as f32 / sr as f32;
+            if !deliver_silence(seg.pause_after_ms, sr, &mut on_audio) {
+                return Ok(());
+            }
+            offset_secs += seg.pause_after_ms as f32 / 1000.0;
         }
     }
 
-    let _ = (rate, volume); // rate/volume handled per-segment by the engine
     Ok(())
 }
 
@@ -688,12 +847,16 @@ impl TtsEngine for Qwen3LocalEngine {
         text: &str,
         voice: Option<&str>,
         rate: f32,
-        _pitch: f32,
+        pitch: f32,
         volume: f32,
         mut on_audio: Option<crate::engine::OnAudioCallback>,
         mut on_boundary: Option<crate::engine::OnBoundaryCallback>,
         on_mark: Option<crate::engine::OnMarkCallback>,
     ) -> TtsResult<()> {
+        // Per-utterance cancel reset, BEFORE any route: the SSML-segments
+        // path checks the flag between segments, and a flag left set by
+        // an earlier stop() would mute every later break utterance.
+        QWEN_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         // SSML with <break> tags: synthesise each segment independently,
         // insert silence gaps, fire marks at segment boundaries (#50)
         #[cfg(feature = "ssml-expand")]
@@ -704,6 +867,7 @@ impl TtsEngine for Qwen3LocalEngine {
                     &segments,
                     voice,
                     rate,
+                    pitch,
                     volume,
                     on_audio,
                     on_boundary,
@@ -725,66 +889,72 @@ impl TtsEngine for Qwen3LocalEngine {
         if let Some(lid) = voice.and_then(language_id_for) {
             params.language_id = lid;
         }
-        // per-utterance cancel reset (same shape as sherpa's flag)
-        QWEN_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         let gain = volume.clamp(0.0, 4.0);
+        // Neither rate nor pitch has a C++ control, and the shared
+        // WSOLA stretch/shift is whole-buffer: either request routes
+        // through batch + post-processing instead of the streaming
+        // trampoline. Boundary estimates below derive from the
+        // delivered buffer length, so a rate stretch keeps them
+        // aligned.
+        let post = (pitch - 1.0).abs() > f32::EPSILON || (rate - 1.0).abs() > f32::EPSILON;
         // STREAMING FIRST (when a callback wants audio and the voice
         // has a streaming route): chunks arrive while the model still
         // generates — first audio after ~2 s instead of after the
         // whole utterance. The volume gain rides each chunk (linear,
         // so per-chunk == whole-buffer).
-        let (pcm, rate, n_samples) = if let Some(cb) = on_audio.as_mut() {
+        let (pcm, rate, n_samples) = if post {
+            let (pcm, sample_rate, n) = self.run_batch(&plain, &spec, &params)?;
+            // The batch call cannot be interrupted; a stop() that landed
+            // meanwhile drops the audio — nothing has been delivered
+            // yet (phonon buffered-path precedent).
+            if qwen_cancel_requested() {
+                return Ok(());
+            }
+            (
+                post_process_pcm16(&pcm, sample_rate, rate, pitch, gain),
+                sample_rate,
+                n,
+            )
+        } else if let Some(cb) = on_audio.as_mut() {
             match self.run_streaming(&plain, &spec, &params, gain, cb) {
                 Ok(Some((rate, n))) => (Vec::new(), rate, n),
                 // no streaming route (emb:): batch below
                 Ok(None) => {
-                    let (pcm, rate, n) = self.run_batch(&plain, &spec, &params)?;
-                    let pcm = if (gain - 1.0).abs() > f32::EPSILON {
-                        apply_gain(&pcm, gain)
-                    } else {
-                        pcm
-                    };
-                    for chunk in pcm.chunks(7200) {
-                        cb(chunk);
+                    let (pcm, sample_rate, n) = self.run_batch(&plain, &spec, &params)?;
+                    if qwen_cancel_requested() {
+                        return Ok(());
                     }
-                    (pcm, rate, n)
+                    (apply_gain_if(pcm, gain), sample_rate, n)
                 }
                 Err(e) => return Err(e),
             }
         } else {
-            let (pcm, rate, n) = self.run_batch(&plain, &spec, &params)?;
-            let pcm = if (gain - 1.0).abs() > f32::EPSILON {
-                apply_gain(&pcm, gain)
-            } else {
-                pcm
-            };
-            (pcm, rate, n)
+            let (pcm, sample_rate, n) = self.run_batch(&plain, &spec, &params)?;
+            if qwen_cancel_requested() {
+                return Ok(());
+            }
+            (apply_gain_if(pcm, gain), sample_rate, n)
         };
-        if let Some(cb) = on_boundary.as_mut() {
+        if !pcm.is_empty() {
+            // Batch route: hand the buffer over in step with its
+            // boundaries (audio up to each word, then the word), as the
+            // other buffered paths do; a stop() mid-delivery ends it.
+            if !deliver_batch_in_step(&pcm, &plain, rate, 0.0, &mut on_audio, &mut on_boundary) {
+                return Ok(());
+            }
+            return Ok(());
+        }
+        if let Some(cb) = on_boundary {
             // No timestamps from the C++ pipeline (investigated: the
             // talker exposes no word-alignment signal — see the
             // attention-dump research in qwen3-tts.cpp). Word shape from
             // syllable/pause weights, rescaled onto the exact duration:
             // long words get proportionally more time, punctuation beats
-            // pause, and the last word ends at the audio end.
-            // streamed utterances carry the sample count (pcm is
-            // empty); batch utterances derive it from the buffer
+            // pause, and the last word ends at the audio end. The
+            // streamed utterance carries its sample count.
             #[allow(clippy::cast_precision_loss)]
-            let total_secs = if pcm.is_empty() {
-                n_samples as f32 / rate.max(1) as f32
-            } else {
-                pcm.len() as f32 / (rate as f32 * 2.0)
-            };
-            let boundaries = weighted_boundaries_scaled(&plain, total_secs);
-            for b in &boundaries {
-                #[allow(clippy::cast_precision_loss)]
-                let start = b.offset as f32 / 1000.0;
-                #[allow(clippy::cast_precision_loss)]
-                let end = (b.offset + b.duration) as f32 / 1000.0;
-                // No source-offset mapping exists (no timestamps):
-                // -1 per the callback contract for unknown offsets.
-                cb(&b.text, start, end, -1, -1, true);
-            }
+            let total_secs = n_samples as f32 / rate.max(1) as f32;
+            fire_estimated_boundaries(&plain, total_secs, cb);
         }
         Ok(())
     }
@@ -815,7 +985,9 @@ impl TtsEngine for Qwen3LocalEngine {
     fn stop(&self) -> TtsResult<()> {
         // Streaming synthesis checks this from the stream callback
         // and returns 0 — the C++ pipeline stops generating mid-
-        // utterance (the batch path has no interrupt, same as before).
+        // utterance. The batch paths cannot interrupt the call, so they
+        // check the flag once generation returns (dropping audio that
+        // was never delivered) and again between delivered pieces.
         QWEN_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
@@ -896,5 +1068,239 @@ mod nuget_build_tests {
             "expected a modelsDir credential error, got: {}",
             err.0
         );
+    }
+
+    /// Batch delivery is in step — the audio up to each word, then the
+    /// word — and a stop() between pieces ends it: nothing further is
+    /// delivered or fired, and the caller is told.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn batch_delivery_is_in_step_and_honours_stop() {
+        let pcm = vec![0u8; 48_000]; // 0.5 s of 24 kHz PCM16
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let audio_log = std::rc::Rc::clone(&log);
+        let word_log = std::rc::Rc::clone(&log);
+        reset_cancel_for_tests();
+        assert!(deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.0,
+            &mut Some(&mut move |c: &[u8]| {
+                audio_log.borrow_mut().push(format!("audio {}", c.len()));
+            }),
+            &mut Some(
+                &mut move |w: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
+                    word_log.borrow_mut().push(format!("word {w} {start}"));
+                }
+            ),
+        ));
+        let log = log.borrow();
+        let words: Vec<(String, f32)> = log
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("word ")
+                    .and_then(|w| w.rsplit_once(' '))
+                    .and_then(|(w, s)| s.parse::<f32>().ok().map(|s| (w.to_string(), s)))
+            })
+            .collect();
+        assert_eq!(words.len(), 3, "three estimated words: {log:?}");
+        // Audio before each word = its offset (48 bytes per ms); the
+        // first word sits at 0 and the last word is followed by the rest.
+        let mut seen = 0usize;
+        for (word, start) in &words {
+            let at = log
+                .iter()
+                .position(|e| e == &format!("word {word} {start}"))
+                .expect("logged");
+            let before: usize = log[..at]
+                .iter()
+                .filter_map(|e| {
+                    e.strip_prefix("audio ")
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
+                .sum();
+            #[allow(clippy::cast_precision_loss)]
+            let want = ((start * 1000.0) as usize * 48).min(48_000);
+            assert_eq!(before, want.max(seen), "audio before {word:?}");
+            seen = before;
+        }
+        let last = log.iter().rposition(|e| e.starts_with("word ")).unwrap();
+        let after: usize = log[last + 1..]
+            .iter()
+            .filter_map(|e| {
+                e.strip_prefix("audio ")
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum();
+        assert_eq!(seen + after, 48_000, "every byte delivered once");
+
+        // stop() set before delivery: nothing is delivered, not even the
+        // first piece.
+        reset_cancel_for_tests();
+        stop_for_tests();
+        let mut pieces = 0;
+        let mut words = 0;
+        assert!(!deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.0,
+            &mut Some(&mut |_| pieces += 1),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
+        ));
+        assert_eq!((pieces, words), (0, 0));
+        reset_cancel_for_tests();
+
+        // stop() from inside the first word's callback: that word is
+        // the last event, the rest of the audio is never delivered.
+        let mut pieces = 0;
+        let mut words = 0;
+        assert!(!deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.0,
+            &mut Some(&mut |_| pieces += 1),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| {
+                words += 1;
+                stop_for_tests();
+            }),
+        ));
+        assert_eq!(words, 1);
+        assert_eq!(pieces, 0, "no audio after the stop");
+        reset_cancel_for_tests();
+
+        // stop() from inside the first AUDIO callback (after a real
+        // piece was delivered, mid-delivery): exactly that piece was
+        // handed over, no further word fires, delivery reports false.
+        let mut pieces = 0;
+        let mut words = 0;
+        assert!(!deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.0,
+            &mut Some(&mut |_| {
+                pieces += 1;
+                stop_for_tests();
+            }),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
+        ));
+        assert_eq!(pieces, 1, "only the piece that saw stop() was delivered");
+        assert_eq!(
+            words, 1,
+            "the word at 0 ms fired before the audio; none after"
+        );
+        reset_cancel_for_tests();
+
+        // Offset (SSML segments after the first): times shift by the
+        // offset and the audio is delivered up to the shifted positions.
+        let mut last_start = 0.0f32;
+        let mut audio_before_first = None;
+        let audio = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let mut audio_cb = {
+            let audio = std::rc::Rc::clone(&audio);
+            move |c: &[u8]| audio.set(audio.get() + c.len())
+        };
+        let mut word_cb = |_: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
+            if audio_before_first.is_none() {
+                audio_before_first = Some(audio.get());
+            }
+            last_start = start;
+        };
+        assert!(deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.5,
+            &mut Some(&mut audio_cb),
+            &mut Some(&mut word_cb),
+        ));
+        assert_eq!(
+            audio_before_first,
+            Some(24_000),
+            "half a second precedes word one"
+        );
+        assert!(
+            last_start >= 0.5,
+            "times shifted by the offset: {last_start}"
+        );
+        assert_eq!(audio.get(), 48_000);
+    }
+
+    /// Regression: a stop() from an earlier utterance must not mute
+    /// later SSML-with-`<break>` utterances. The segments path checks
+    /// the cancel flag between segments, so `speak` must reset it before
+    /// choosing a route — with a stale flag set, the utterance must
+    /// still reach synthesis (against the dev stub that fails loudly,
+    /// rather than returning Ok with no audio). Needs `QWEN3_TEST_DIR`
+    /// (any non-empty dir against the stub); skipped otherwise.
+    #[test]
+    fn stale_stop_does_not_mute_break_utterances() {
+        let Ok(dir) = std::env::var("QWEN3_TEST_DIR") else {
+            eprintln!("skipping: QWEN3_TEST_DIR not set");
+            return;
+        };
+        let creds: HashMap<String, String> = [("modelsDir".to_string(), dir)].into_iter().collect();
+        let engine = Qwen3LocalEngine::new(&creds).expect("engine against the stub");
+        let text = "One <break time=\"100ms\"/> two.";
+        reset_cancel_for_tests();
+        let fresh = engine.speak(text, None, 1.0, 1.0, 1.0, Some(&mut |_| {}), None, None);
+        stop_for_tests();
+        let stale = engine.speak(text, None, 1.0, 1.0, 1.0, Some(&mut |_| {}), None, None);
+        reset_cancel_for_tests();
+        assert!(fresh.is_err(), "the stub fails synthesis loudly");
+        assert_eq!(
+            fresh.is_err(),
+            stale.is_err(),
+            "a stale stop() must not mute a later break utterance (stale: {stale:?})"
+        );
+        let msg = stale.err().map_or_else(String::new, |e| e.0);
+        assert!(
+            !msg.to_lowercase().contains("cancel"),
+            "the failure must come from synthesis, not the stale flag: {msg}"
+        );
+    }
+
+    /// Rate, pitch and gain all reach the delivered PCM: 0.5 s of 200 Hz
+    /// at 24 kHz, stretched 2x (half length), then shifted up (same
+    /// length again), then gained 2x (every sample doubled).
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn post_process_applies_rate_pitch_and_gain() {
+        let mut pcm: Vec<u8> = Vec::new();
+        for i in 0..12_000i64 {
+            let phase = 2.0 * std::f64::consts::PI * 200.0 * i as f64 / 24_000.0;
+            let v = (phase.sin() * 0.25 * 32768.0) as i16;
+            pcm.extend_from_slice(&v.to_le_bytes());
+        }
+        let identity = post_process_pcm16(&pcm, 24_000, 1.0, 1.0, 1.0);
+        assert_eq!(identity, pcm, "all 1.0 is an exact copy");
+        let fast = post_process_pcm16(&pcm, 24_000, 2.0, 1.0, 1.0);
+        assert!(
+            (fast.len() as f64 / pcm.len() as f64 - 0.5).abs() < 0.06,
+            "2x rate halves the length: {} vs {}",
+            fast.len(),
+            pcm.len()
+        );
+        let up = post_process_pcm16(&pcm, 24_000, 1.0, 1.5, 1.0);
+        assert_eq!(up.len(), pcm.len(), "pitch preserves duration");
+        assert_ne!(up, pcm, "pitch changes the samples");
+        let loud = post_process_pcm16(&pcm, 24_000, 1.0, 1.0, 2.0);
+        assert_eq!(loud.len(), pcm.len());
+        for (a, b) in pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(loud.as_chunks::<2>().0.iter())
+        {
+            let ia = i16::from_le_bytes(*a);
+            let ib = i16::from_le_bytes(*b);
+            assert!(
+                (f32::from(ib) - f32::from(ia) * 2.0).abs() <= 1.0,
+                "{ia} -> {ib}"
+            );
+        }
     }
 }

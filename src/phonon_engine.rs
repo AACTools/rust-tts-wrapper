@@ -20,9 +20,11 @@
 //! # What this engine supports
 //! Plain text, streaming audio (native), voice selection, per-call
 //! language normalization, temperature/seed sampling, volume as PCM
-//! gain. NOT supported (the model has no API): SSML (stripped/expanded
-//! like omnivoice), word events (estimated from the delivered audio;
-//! the `word-align` middleware can upgrade them), marks, rate, pitch,
+//! gain, rate as a pitch-preserving WSOLA stretch (buffered path; a
+//! rate other than 1.0 switches live delivery to buffered). NOT
+//! supported (the model has no API): SSML (stripped/expanded like
+//! omnivoice), word events (estimated from the delivered audio; the
+//! `word-align` middleware can upgrade them), marks, pitch,
 //! pause/resume.
 
 use crate::engine::{OnAudioCallback, OnBoundaryCallback, OnMarkCallback, TtsEngine};
@@ -324,7 +326,10 @@ impl TtsEngine for PhononEngine {
             let stream = synth
                 .stream_with(&plain, &opts)
                 .map_err(|e| TtsError(format!("phonon: synthesis failed: {e}")))?;
-            if on_boundary.is_none() || self.params.streaming {
+            // Live streaming only at rate 1.0: a rate stretch needs
+            // the whole utterance buffered (below).
+            if (on_boundary.is_none() || self.params.streaming) && (rate - 1.0).abs() < f32::EPSILON
+            {
                 // Live path: chunks handed over as produced, first
                 // audio as soon as the runtime yields it. With a
                 // boundary consumer + streaming (#213), estimated
@@ -408,6 +413,15 @@ impl TtsEngine for PhononEngine {
                     // defeat the stop action (#198 loop review).
                     return Ok(());
                 }
+                // Rate: pitch-preserving WSOLA stretch of the whole
+                // buffer (estimates below derive from the stretched
+                // length, so boundaries stay aligned) — after the stop
+                // check, so a stopped utterance is never stretched.
+                let all = if (rate - 1.0).abs() > f32::EPSILON {
+                    crate::engine::time_stretch(&all, f64::from(rate), PHONON_SAMPLE_RATE)
+                } else {
+                    all
+                };
                 #[allow(clippy::cast_precision_loss)]
                 let total_secs = all.len() as f32 / PHONON_SAMPLE_RATE as f32;
                 if total_secs > 0.0 {
@@ -445,9 +459,10 @@ impl TtsEngine for PhononEngine {
                 }
             }
         }
-        // `rate` is not applied: the model has no rate control and
-        // resampling would mangle prosody (documented).
-        let _ = rate;
+        // `rate` is applied as a pitch-preserving stretch on the
+        // buffered path (the live path is gated to rate 1.0 above);
+        // `pitch` is not applied here — the model has no pitch
+        // control and this engine does not post-process pitch.
         Ok(())
     }
 

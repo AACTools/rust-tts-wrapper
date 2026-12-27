@@ -32,8 +32,17 @@ COMBOS=(
                           # so the combo runs without a locally built
                           # runtime — CI builds the real one; catching
                           # clippy/test failures here saves the run
+    "qwen3-local"         # same, via the qwen3 dev stub (symbols only;
+                          # synthesis fails softly, which the cancel-
+                          # ordering regression test relies on)
 )
 fail=0
+# The engine stubs: built fresh every time (two tiny C files) so a
+# stub that gained symbols can never be stale. Both satisfy the link
+# step without a real runtime.
+mkdir -p scripts/dev-stubs/build
+cc -shared -fPIC -o scripts/dev-stubs/build/libomnivoice.so scripts/dev-stubs/omnivoice_stub.c
+cc -shared -fPIC -o scripts/dev-stubs/build/libqwen3tts.so scripts/dev-stubs/qwen3tts_stub.c
 for combo in "${COMBOS[@]}"; do
     if [ -z "$combo" ]; then
         args=""
@@ -42,10 +51,13 @@ for combo in "${COMBOS[@]}"; do
         args="--no-default-features --features $combo"
         label="$combo"
     fi
-    # The omnivoice-local combo needs OMNIVOICE_LIB at build time; the
-    # dev stub satisfies it without a real runtime build.
+    # The omnivoice-local and qwen3-local combos need their library at
+    # build time; the dev stubs satisfy that without a real runtime.
     if [[ "$combo" == "omnivoice-local" ]]; then
         export OMNIVOICE_LIB="$PWD/scripts/dev-stubs"
+    fi
+    if [[ "$combo" == "qwen3-local" ]]; then
+        export QWEN3_TTS_LIB="$PWD/scripts/dev-stubs"
     fi
     if ! cargo clippy --locked $args --all-targets -- -D warnings >/dev/null 2>&1; then
         echo "pre-push: clippy FAILED for [$label]" >&2
@@ -87,5 +99,13 @@ cargo test --locked --no-default-features --features omnivoice-local --lib --qui
     || { echo "pre-push: omnivoice-local test suite failed" >&2; exit 1; }
 cargo test --locked --no-default-features --features omnivoice-local --tests --quiet >/dev/null \
     || { echo "pre-push: omnivoice-local integration suite failed" >&2; exit 1; }
+# qwen3-local suite against the dev stub (pure logic + the cancel-
+# ordering regression, which needs synthesis to FAIL loudly rather than
+# return Ok silently — the stub does exactly that). QWEN3_TEST_DIR is
+# load-bearing: without it the engine-level test silently skips.
+export QWEN3_TTS_LIB="$PWD/scripts/dev-stubs"
+export QWEN3_TEST_DIR=/dev/null
+cargo test --locked --no-default-features --features qwen3-local,ssml-expand --lib --quiet >/dev/null \
+    || { echo "pre-push: qwen3-local test suite failed" >&2; exit 1; }
 
 exit 0

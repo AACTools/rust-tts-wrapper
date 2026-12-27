@@ -193,7 +193,12 @@ reference is decode warmup — it delays the first chunk and is never
 delivered), and `stop()` cancels mid-utterance — the generation loop
 halts at the next chunk boundary. `emb:` handles have no streaming
 route upstream and fall back to batch delivery. SSML with `<break>`
-segments synthesizes per-segment batch (no streaming, no volume gain).
+segments synthesizes per-segment batch (no streaming). `rate` and
+`pitch` have no model control: both are applied as WSOLA
+post-processing on a batch route (rate a pitch-preserving stretch,
+pitch a duration-preserving shift), so a request for either switches
+streaming to batch and the word estimates are scaled onto the
+delivered length. `volume` is a linear PCM gain.
 
 PCM16 mono 24 kHz; CPU synthesis is batch-grade (~0.1× realtime on 6
 cores — use Metal/CUDA/CoreML builds for speed: the upstream
@@ -240,6 +245,15 @@ longer text switches to the runtime's chunked long-form pipeline
 partway through synthesis, at a ~40% CPU premium over single-shot).
 `stop()` mid-stream truncates the utterance — the delivered audio
 stands and `speak` returns `Ok`.
+
+`rate` is coupled into the duration prior (rate 2.0 ≈ half-length
+output; a coarse control — the model decides how to fill the target).
+`pitch` has no pipeline control and is applied as a duration-preserving
+WSOLA shift after generation: a pitch request collects the stream (so
+nothing is heard until generation completes) and then replays audio and
+boundaries in step (audio up to each word, then the word) — no
+progressivity, but events stay aligned with the audio; a `stop()` during
+the replay ends it at the next piece.
 
 ### Word alignment for boundaries (`word-align` feature, #109)
 
@@ -300,10 +314,11 @@ import the file here. Build consumers with
 `--release` for synthesis (debug builds are ~10× slower).
 
 Supported: plain text, streaming audio, voices, per-call language,
-temperature/seed, volume as PCM gain. **Not** supported (the model has
-no API): SSML (stripped/expanded like omnivoice), word events
-(estimated from the delivered audio; the `word-align` middleware can
-make them real), marks, rate, pitch, pause/resume.
+temperature/seed, volume as PCM gain, rate as a pitch-preserving
+WSOLA stretch. **Not** supported (the model has no API): SSML
+(stripped/expanded like omnivoice), word events (estimated from the
+delivered audio; the `word-align` middleware can make them real),
+marks, pitch, pause/resume.
 
 **Delivery mode** (#213): with a boundary callback registered, the
 default is in-step buffered delivery (audio + estimated boundaries
@@ -312,7 +327,10 @@ that queue events with the audio, e.g. SAPI 5). The `streaming`
 credential (`"true"`/`"1"`) switches to live chunk delivery with
 boundaries emitted after the audio — choose it when the host kills
 requests that produce no audio promptly (macOS speech does after
-10 s), accepting post-hoc boundary timing.
+10 s), accepting post-hoc boundary timing. A `rate` other than 1.0
+always takes the buffered path (the stretch needs the whole
+utterance; boundaries are scaled to the stretched length), so rate
+and live delivery are mutually exclusive on this engine.
 
 **Licensing** (optional engine, user-supplied model): the code is
 MIT OR Apache-2.0; the English Phonon 31m model is Apache-2.0, but
@@ -377,7 +395,15 @@ pure Rust) — piper VITS / MMS / Matcha / Kokoro ONNX voices:
 
 Word-timing tiers, honestly flagged: **measured** (duration-patched
 voices), **student** (sidecar model, ~340 languages), **proportional**
-(150-wpm). Native SSML: `<break>`/`<prosody>`/`<mark>`/`<phoneme>`/`<sub>`.
+(150-wpm). Native SSML: `<break>`/`<prosody>`/`<mark>`/`<phoneme>`/`<sub>`
+— `rate` wraps the input in `<prosody rate>`; a `pitch` request has no
+native control and is applied as a duration-preserving WSOLA post-shift.
+The trade: nothing is heard until synthesis completes (time-to-first-audio
+is the whole utterance), then the shifted audio is replayed in step with
+the held-back word/mark events (audio up to each event, then the event).
+Timings stay within ~30 ms of their original positions — a constant
+offset, not one that grows over a long utterance. A `stop()` during the
+replay ends it at the next piece.
 Non-English phoneme voices need `--features floravox-lexicons` (lexicon
 + Phonetisaurus chain; `lang` credential auto-fetches bundles). ByT5
 neural G2P is opt-in via `byt5Encoder`/`byt5Decoder`.
@@ -397,6 +423,13 @@ intelligibility); a ~600-step fine-tune (~$0.50 GPU) embeds a personal
 voice in the weights; English (en-US inventory) for now.
 
 ### Sherpa-ONNX models
+
+`rate` is the model's native `speed` (generation-time, so word
+estimates scale with it). `pitch` is applied per sentence batch as a
+duration-preserving WSOLA shift (`engine::pitch_shift`: resample, then
+stretch back by the same factor) — no longer the plain resampling of
+earlier releases, which changed the duration and desynchronised
+boundaries.
 
 For iOS 15 and later, build the static library with
 `scripts/build-ios-sherpa.sh aarch64-apple-ios` for a device or

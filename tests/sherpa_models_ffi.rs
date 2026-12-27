@@ -3,9 +3,22 @@
 use rust_tts_wrapper::{tts_free_string, tts_get_sherpa_models_json};
 use std::ffi::CStr;
 
+/// The FFI last-error detail is process-wide: tests that set it (any
+/// failing call) and tests that read it must not interleave (same
+/// discipline as `tests/pronunciations_abi.rs`). Under tarpaulin's
+/// slowed scheduling the race surfaced as a wrong code read back.
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn env_locked() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn returns_the_registry_enriched_with_g2p_eligibility() {
+    let _guard = env_locked();
     let ptr = tts_get_sherpa_models_json();
     assert!(!ptr.is_null());
     // SAFETY: the export returns an owned, NUL-terminated C string.
@@ -143,6 +156,7 @@ fn returns_the_registry_enriched_with_g2p_eligibility() {
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn catalogue_mms_fields_are_populated() {
+    let _guard = env_locked();
     let ptr = tts_get_sherpa_models_json();
     assert!(!ptr.is_null());
     // SAFETY: the export returns an owned, NUL-terminated C string.
@@ -204,6 +218,7 @@ fn expect_readiness(registry: &serde_json::Value, id: &str) {
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn huayan_readiness_is_bundle_not_validated() {
+    let _guard = env_locked();
     let ptr = tts_get_sherpa_models_json();
     assert!(!ptr.is_null());
     // SAFETY: the export returns an owned, NUL-terminated C string.
@@ -240,6 +255,8 @@ fn provision_reports_errors_for_ineligible_models() {
             .unwrap_or_default();
         (code, detail)
     }
+
+    let _guard = env_locked();
 
     // unknown id → ModelNotFound (5)
     assert!(!tts_provision_sherpa_g2p_bundle(c"does-not-exist".as_ptr()));
@@ -327,6 +344,8 @@ fn provision_fetches_the_german_bundle() {
 #[test]
 fn can_provision_reports_row_presence() {
     use rust_tts_wrapper::tts_can_provision_sherpa_g2p_bundle;
+
+    let _guard = env_locked();
     assert!(tts_can_provision_sherpa_g2p_bundle(
         c"piper-ku_TR-berfin_renas-medium-int8".as_ptr()
     ));
@@ -394,6 +413,8 @@ fn provision_fetches_the_v040_locale_bundles() {
 fn reports_when_sherpa_is_disabled() {
     use rust_tts_wrapper::tts_get_last_error_detail_json;
 
+    let _guard = env_locked();
+
     assert!(tts_get_sherpa_models_json().is_null());
     let ptr = tts_get_last_error_detail_json(std::ptr::null_mut());
     assert!(!ptr.is_null());
@@ -447,6 +468,7 @@ fn json_from_ffi(ptr: *mut std::os::raw::c_char) -> serde_json::Value {
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn models_catalogue_has_unified_availability() {
+    let _guard = env_locked();
     let all = json_from_ffi(tts_models_json(std::ptr::null()));
     let arr = all.as_array().expect("array catalogue");
     assert!(!arr.is_empty(), "the sherpa catalogue is non-empty");
@@ -472,6 +494,7 @@ fn models_catalogue_has_unified_availability() {
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn model_info_and_search_agree() {
+    let _guard = env_locked();
     let amy = json_from_ffi(tts_model_info_json(
         c"sherpaonnx".as_ptr(),
         c"piper-en_US-amy-low".as_ptr(),
@@ -501,6 +524,7 @@ fn model_info_and_search_agree() {
 #[cfg(feature = "sherpaonnx")]
 #[test]
 fn models_dir_points_at_the_sherpa_layout() {
+    let _guard = env_locked();
     let dir = json_from_ffi_str(tts_models_dir(c"sherpaonnx".as_ptr()));
     assert!(dir.ends_with("sherpaonnx"), "{dir}");
     // unknown engine → NULL + EngineNotAvailable
@@ -524,6 +548,7 @@ fn json_from_ffi_str(ptr: *mut std::os::raw::c_char) -> String {
 /// models dir it is empty (never phantom entries).
 #[test]
 fn installed_voice_catalogue_lists_only_installed() {
+    let _guard = env_locked();
     let v = json_from_ffi(tts_installed_voice_catalog_json());
     let arr = v.as_array().unwrap();
     // a CI machine may have models from earlier suites; everything

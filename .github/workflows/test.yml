@@ -79,7 +79,7 @@ jobs:
 
     - name: Generate coverage
       run: |
-        cargo tarpaulin --out Xml --no-default-features --features system,cloud,sherpaonnx --verbose
+        cargo tarpaulin --out Xml --no-default-features --features system,cloud,sherpaonnx --timeout 300 --verbose
 
     - name: Upload coverage
       uses: codecov/codecov-action@v4
