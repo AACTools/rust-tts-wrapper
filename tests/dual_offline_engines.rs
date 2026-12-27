@@ -1,5 +1,5 @@
 #![cfg(all(feature = "qwen3-local", feature = "omnivoice-local"))]
-//! Issue #181: Qwen3-TTS local and OmniVoice local in ONE process.
+//! Issue #181: Qwen3-TTS local and `OmniVoice` local in ONE process.
 //!
 //! Both engines link their own GGML builds, and the two `libggml-base`
 //! libraries share the SONAME `libggml-base.so.0` while being
