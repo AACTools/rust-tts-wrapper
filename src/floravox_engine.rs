@@ -27,8 +27,13 @@
 //! (`byt5Encoder`/`byt5Decoder`, default off).
 //!
 //! Audio is delivered as 16-bit little-endian mono PCM chunks, the same
-//! shape as the sherpa-onnx engine. `pitch` is ignored (VITS-family
-//! voices have no pitch control).
+//! shape as the sherpa-onnx engine. `pitch` has no native control
+//! (VITS-family voices) and is applied as a duration-preserving
+//! post-shift (shared `engine::pitch_shift`): the utterance is
+//! buffered until synthesis completes, then the shifted audio and the
+//! held-back word/mark events are replayed in step — audio up to each
+//! event, then the event — so measured timings stay valid and hosts
+//! that place events at the current audio position keep them aligned.
 //!
 //! # wasm32
 //!
@@ -589,20 +594,133 @@ impl FloravoxEngine {
         Ok(synth)
     }
 
+    /// Deliver the shifted (duration-preserving) audio in step with
+    /// the events held back while the utterance was buffered: the audio
+    /// up to each event's position, then the event, and so on — the
+    /// in-step pattern the other buffered paths use, so hosts that
+    /// place events at the current audio position (SAPI 5, word
+    /// highlighters) keep word and sound together. Collected into
+    /// `bytes` when `collect`; fired boundaries are pushed onto
+    /// `boundaries` so the caller's record matches what it heard.
+    /// `stopped` is checked between audio pieces and before every
+    /// event; a stop ends the replay at that point (the remainder is
+    /// dropped, like every other buffered path).
+    #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+    fn replay_pitch_buffer(
+        pending: &[f32],
+        held: &[HeldEvent],
+        pitch: f32,
+        sample_rate: u32,
+        volume: f32,
+        collect: bool,
+        bytes: &mut Vec<u8>,
+        boundaries: &mut Vec<WordBoundary>,
+        on_audio: &mut Option<crate::engine::OnAudioCallback<'_>>,
+        on_boundary: &mut Option<crate::engine::OnBoundaryCallback<'_>>,
+        on_mark: &mut Option<crate::engine::OnMarkCallback<'_>>,
+        stopped: &dyn Fn() -> bool,
+    ) {
+        let shifted = crate::engine::pitch_shift(pending, f64::from(pitch), sample_rate);
+        let vol = volume.clamp(0.0, 4.0);
+        let gained: Vec<f32> = shifted.iter().map(|s| (s * vol).clamp(-1.0, 1.0)).collect();
+        let mut delivered = 0usize; // f32 samples
+                                    // Hands the audio up to sample `pos` over; false once stopped.
+        let mut deliver_to = |pos: usize,
+                              bytes: &mut Vec<u8>,
+                              on_audio: &mut Option<crate::engine::OnAudioCallback<'_>>|
+         -> bool {
+            let pos = pos.min(gained.len()).max(delivered);
+            if pos > delivered {
+                let pcm = samples_to_le_bytes(&gained[delivered..pos]);
+                // Collected per piece, so `bytes` holds exactly the
+                // audio handed over if a stop interrupts the replay.
+                for piece in pcm.chunks(8192) {
+                    if stopped() {
+                        return false;
+                    }
+                    if collect {
+                        bytes.extend_from_slice(piece);
+                    }
+                    if let Some(cb) = on_audio.as_mut() {
+                        cb(piece);
+                    }
+                }
+                delivered = pos;
+            }
+            !stopped()
+        };
+        let sr = u64::from(sample_rate);
+        for ev in held {
+            let boundary = ev.boundary();
+            // Position in samples, in u64 so a long utterance cannot
+            // overflow a 32-bit target.
+            let pos = usize::try_from(boundary.offset * sr / 1000).unwrap_or(usize::MAX);
+            if !deliver_to(pos, bytes, on_audio) {
+                return;
+            }
+            match ev {
+                HeldEvent::Mark {
+                    name,
+                    start,
+                    end,
+                    char_offset,
+                    char_len,
+                    ..
+                } => {
+                    if let Some(cb) = on_mark.as_mut() {
+                        cb(name, *start, *end, *char_offset);
+                    }
+                    if let Some(cb) = on_boundary.as_mut() {
+                        cb(name, *start, *end, *char_offset, *char_len, false);
+                    }
+                }
+                HeldEvent::Word {
+                    boundary,
+                    char_offset,
+                    char_len,
+                } => {
+                    if let Some(cb) = on_boundary.as_mut() {
+                        let s = boundary.offset as f32 / 1000.0;
+                        let e = (boundary.offset + boundary.duration) as f32 / 1000.0;
+                        cb(
+                            &boundary.text,
+                            s,
+                            e,
+                            *char_offset,
+                            *char_len,
+                            boundary.estimated,
+                        );
+                    }
+                }
+            }
+            boundaries.push(boundary.clone());
+        }
+        deliver_to(usize::MAX, bytes, on_audio);
+    }
+
     /// Shared pump: streams audio + events from a synthesis, feeding the
     /// callbacks. Returns collected `(pcm bytes, boundaries)`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn pump(
         &self,
         stream: floravox_core::synth::StreamingSynthesis,
         generation: u64,
         boundary_text: &str,
         volume: f32,
+        pitch: f32,
         mut on_audio: Option<crate::engine::OnAudioCallback<'_>>,
         mut on_boundary: Option<crate::engine::OnBoundaryCallback<'_>>,
         mut on_mark: Option<crate::engine::OnMarkCallback<'_>>,
         collect: bool,
     ) -> TtsResult<(Vec<u8>, Vec<WordBoundary>)> {
+        // Pitch requests buffer the utterance: the shared shifter
+        // is whole-buffer (duration-preserving, so floravox's
+        // measured timings stay valid). Events are held back too and
+        // replayed in step with the shifted audio at the end.
+        let pitch_active = (pitch - 1.0).abs() > f32::EPSILON;
+        let mut pending: Vec<f32> = Vec::new();
+        let mut pending_sr: u32 = 24_000;
+        let mut held: Vec<HeldEvent> = Vec::new();
         let StreamingSynthesis {
             audio,
             events,
@@ -625,10 +743,23 @@ impl FloravoxEngine {
             if let Some((name, s, e, _floravox_offset)) = &out.mark {
                 // find_next("") = hold-last, len -1, cursor untouched;
                 // clamp -1 (nothing matched yet) to the contract floor 0.
-                // find_next("") = hold-last, len -1, cursor untouched;
-                // clamp -1 (nothing matched yet) to the contract floor 0.
                 let (char_offset, char_len) = search.find_next("");
                 let char_offset = char_offset.max(0);
+                // A pitch request holds the event for the replay, which
+                // also records its boundary; otherwise fire and record
+                // now.
+                if pitch_active {
+                    held.push(HeldEvent::Mark {
+                        name: name.clone(),
+                        start: *s,
+                        end: *e,
+                        char_offset,
+                        char_len,
+                        // map_event always yields a boundary for a mark.
+                        boundary: out.boundary.clone().expect("mark boundary"),
+                    });
+                    return;
+                }
                 if let Some(cb) = on_mark.as_mut() {
                     cb(name, *s, *e, char_offset);
                 }
@@ -642,19 +773,28 @@ impl FloravoxEngine {
             }
 
             if let Some(b) = &out.boundary {
-                if let Some(cb) = on_boundary.as_mut() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let (s, e) = (
-                        b.offset as f32 / 1000.0,
-                        (b.offset + b.duration) as f32 / 1000.0,
-                    );
-                    // floravox's spans index the engine-facing string
-                    // (SMD-expanded, rate-wrapped); remap onto the
-                    // caller's string per the crate contract.
+                if pitch_active {
                     let (char_offset, char_len) = search.find_next(&b.text);
-                    cb(&b.text, s, e, char_offset, char_len, b.estimated);
+                    held.push(HeldEvent::Word {
+                        boundary: b.clone(),
+                        char_offset,
+                        char_len,
+                    });
+                } else {
+                    if let Some(cb) = on_boundary.as_mut() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let (s, e) = (
+                            b.offset as f32 / 1000.0,
+                            (b.offset + b.duration) as f32 / 1000.0,
+                        );
+                        // floravox's spans index the engine-facing string
+                        // (SMD-expanded, rate-wrapped); remap onto the
+                        // caller's string per the crate contract.
+                        let (char_offset, char_len) = search.find_next(&b.text);
+                        cb(&b.text, s, e, char_offset, char_len, b.estimated);
+                    }
+                    boundaries.push(b.clone());
                 }
-                boundaries.push(b.clone());
             }
         };
 
@@ -674,6 +814,11 @@ impl FloravoxEngine {
             }
             match audio.recv_timeout(POLL) {
                 Ok(mut chunk) => {
+                    if pitch_active {
+                        pending_sr = chunk.sample_rate;
+                        pending.extend_from_slice(&chunk.samples);
+                        continue;
+                    }
                     // Single pass: scale in place (owned chunk from the
                     // channel), convert to PCM in one allocation.
                     if (volume - 1.0).abs() > f32::EPSILON {
@@ -698,13 +843,28 @@ impl FloravoxEngine {
                         handle_event(ev);
                     }
                     match result.recv() {
-                        Ok(Ok(())) => return Ok((bytes, boundaries)),
+                        Ok(Ok(())) => {
+                            if pitch_active {
+                                Self::replay_pitch_buffer(
+                                    &pending,
+                                    &held,
+                                    pitch,
+                                    pending_sr,
+                                    volume,
+                                    collect,
+                                    &mut bytes,
+                                    &mut boundaries,
+                                    &mut on_audio,
+                                    &mut on_boundary,
+                                    &mut on_mark,
+                                    &|| self.stop_generation.load(Ordering::SeqCst) != generation,
+                                );
+                            }
+                            return Ok((bytes, boundaries));
+                        }
                         Ok(Err(err)) => {
                             return Err(TtsError(format!("floravox synthesis: {err:#}")));
                         }
-                        // Worker dropped its sender without a result — a
-                        // panic mid-inference (ort FFI panics happen).
-                        // Must not masquerade as a successful synthesis.
                         // Worker dropped its sender without a result — a
                         // panic mid-inference (ort FFI panics happen).
                         // Must not masquerade as a successful synthesis.
@@ -987,6 +1147,36 @@ fn bcp47_from(espeak_voice: &str, dataset: &str) -> (String, &'static str) {
     (bcp47, iso)
 }
 
+/// An event held back while a pitch shift buffers the utterance, so
+/// it can be fired in step with the shifted audio at replay time
+/// (char spans already remapped onto the caller's text).
+enum HeldEvent {
+    Mark {
+        name: String,
+        start: f32,
+        end: f32,
+        char_offset: i32,
+        char_len: i32,
+        /// The mark's boundary shape (what the boundary callback and
+        /// the returned boundary list carry).
+        boundary: WordBoundary,
+    },
+    Word {
+        boundary: WordBoundary,
+        char_offset: i32,
+        char_len: i32,
+    },
+}
+
+impl HeldEvent {
+    /// The boundary shape this event carries (word or mark).
+    fn boundary(&self) -> &WordBoundary {
+        match self {
+            HeldEvent::Mark { boundary, .. } | HeldEvent::Word { boundary, .. } => boundary,
+        }
+    }
+}
+
 /// One synthesis event mapped onto the wrapper's callback/boundary
 /// shapes. Pure — unit-testable without a voice or channels.
 struct MappedEvent {
@@ -1042,7 +1232,7 @@ impl TtsEngine for FloravoxEngine {
         text: &str,
         voice: Option<&str>,
         rate: f32,
-        _pitch: f32,
+        pitch: f32,
         volume: f32,
         on_audio: Option<crate::engine::OnAudioCallback<'_>>,
         on_boundary: Option<crate::engine::OnBoundaryCallback<'_>>,
@@ -1061,6 +1251,7 @@ impl TtsEngine for FloravoxEngine {
             generation,
             text,
             volume,
+            pitch,
             on_audio,
             on_boundary,
             on_mark,
@@ -1151,7 +1342,7 @@ impl TtsEngine for FloravoxEngine {
         text: &str,
         voice: Option<&str>,
         rate: f32,
-        _pitch: f32,
+        pitch: f32,
         volume: f32,
     ) -> TtsResult<(Vec<u8>, Vec<WordBoundary>)> {
         let generation = self.stop_generation.load(Ordering::SeqCst);
@@ -1160,7 +1351,9 @@ impl TtsEngine for FloravoxEngine {
         let stream = synth
             .synthesize_stream(&input)
             .map_err(|e| TtsError(format!("floravox synthesis: {e:#}")))?;
-        self.pump(stream, generation, text, volume, None, None, None, true)
+        self.pump(
+            stream, generation, text, volume, pitch, None, None, None, true,
+        )
     }
 }
 
@@ -1463,6 +1656,7 @@ mod tests {
                 0,
                 "Hello world",
                 1.0,
+                1.0,
                 Some(&mut |_: &[u8]| {}),
                 Some(&mut |w: &str, _s, _e, off, len, est| {
                     calls.push((w.to_string(), off, len, est));
@@ -1484,6 +1678,220 @@ mod tests {
     }
 
     #[test]
+    fn pump_pitch_shift_replays_events_in_step_with_audio() {
+        // Pitch buffers the utterance and post-shifts it
+        // (duration-preserving): the collected bytes keep the exact
+        // length, and each held event fires after the audio up to its
+        // position has been handed over — in step, like the other
+        // buffered paths, so a host placing events at the current
+        // audio position keeps word and sound together.
+        let engine = FloravoxEngine::new("{}");
+        let samples: Vec<f32> = (0..24_000)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = 2.0 * std::f64::consts::PI * 200.0 * f64::from(i) / 24_000.0;
+                #[allow(clippy::cast_precision_loss)]
+                let v = phase.sin();
+                v as f32
+            })
+            .collect();
+        let mk_stream = |samples: Vec<f32>| {
+            fixture_stream(
+                vec![floravox_core::synth::AudioChunk {
+                    samples,
+                    first_sample: 0,
+                    sample_rate: 24_000,
+                }],
+                vec![word_event("Hello", 0, 500, 1000, false)],
+                Ok(()),
+            )
+        };
+        let (plain_bytes, _) = engine
+            .pump(
+                mk_stream(samples.clone()),
+                0,
+                "Hello",
+                1.0,
+                1.0,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        // (bytes handed over, word fired) in delivery order.
+        let log = std::rc::Rc::new(std::cell::RefCell::new(
+            Vec::<(usize, Option<String>)>::new(),
+        ));
+        let audio_log = std::rc::Rc::clone(&log);
+        let word_log = std::rc::Rc::clone(&log);
+        let (shifted_bytes, bounds) = engine
+            .pump(
+                mk_stream(samples),
+                0,
+                "Hello",
+                1.0,
+                1.5,
+                Some(&mut move |pcm: &[u8]| {
+                    audio_log.borrow_mut().push((pcm.len(), None));
+                }),
+                Some(
+                    &mut move |w: &str, _: f32, _: f32, _: i32, _: i32, _: bool| {
+                        word_log.borrow_mut().push((0, Some(w.to_string())));
+                    },
+                ),
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(shifted_bytes.len(), plain_bytes.len());
+        assert_ne!(shifted_bytes, plain_bytes);
+        assert_eq!(bounds.len(), 1);
+        let log = log.borrow();
+        let word_at = log
+            .iter()
+            .position(|(_, w)| w.is_some())
+            .expect("the word fired");
+        let audio = |range: std::ops::Range<usize>| -> usize { range.map(|i| log[i].0).sum() };
+        // The word sits at 500 ms: 12_000 samples (24_000 bytes) of
+        // audio precede it, the other half follows it.
+        assert_eq!(audio(0..word_at), 24_000);
+        assert_eq!(audio(word_at + 1..log.len()), 24_000);
+    }
+
+    #[test]
+    fn pump_pitch_shift_holds_marks_too_and_keeps_their_callbacks() {
+        // A mark under pitch is held like a word: it fires on both
+        // callbacks (mark + boundary, hold-last span) after the audio
+        // up to its position, and the word/mark order is preserved.
+        let engine = FloravoxEngine::new("{}");
+        let samples = vec![0.25f32; 24_000];
+        let events = vec![
+            word_event("Hello", 0, 0, 200, false),
+            SynthesisEvent::MarkReached {
+                name: "chapter".into(),
+                sample: 9600,
+                ms: 400,
+                char_offset: -1,
+            },
+        ];
+        let stream = fixture_stream(
+            vec![floravox_core::synth::AudioChunk {
+                samples,
+                first_sample: 0,
+                sample_rate: 24_000,
+            }],
+            events,
+            Ok(()),
+        );
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let audio_log = std::rc::Rc::clone(&log);
+        let word_log = std::rc::Rc::clone(&log);
+        let mark_log = std::rc::Rc::clone(&log);
+        let (bytes, _) = engine
+            .pump(
+                stream,
+                0,
+                "Hello chapter",
+                1.0,
+                1.5,
+                Some(&mut move |pcm: &[u8]| {
+                    audio_log.borrow_mut().push(format!("audio {}", pcm.len()));
+                }),
+                Some(
+                    &mut move |w: &str, _: f32, _: f32, off: i32, _len: i32, _: bool| {
+                        assert!(off >= 0, "no -1 offsets");
+                        word_log.borrow_mut().push(format!("word {w}"));
+                    },
+                ),
+                Some(&mut move |name: &str, _: f32, _: f32, off: i32| {
+                    assert!(off >= 0, "no -1 offsets");
+                    mark_log.borrow_mut().push(format!("mark {name}"));
+                }),
+                true,
+            )
+            .unwrap();
+        assert_eq!(bytes.len(), 24_000 * 2, "duration preserved");
+        let log = log.borrow();
+        assert_eq!(log.iter().filter(|e| e.starts_with("mark ")).count(), 1);
+        assert_eq!(
+            log.iter().filter(|e| e.starts_with("word ")).count(),
+            2,
+            "the word and the mark's boundary"
+        );
+        // Word at 0 ms (no audio before it), mark at 400 ms (9_600
+        // samples = 19_200 bytes before it), then the remaining audio.
+        let audio_before_mark: usize = log
+            .iter()
+            .take_while(|e| !e.starts_with("mark"))
+            .filter_map(|e| {
+                e.strip_prefix("audio ")
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum();
+        assert_eq!(audio_before_mark, 19_200);
+        assert!(log.iter().any(|e| e == "word Hello"));
+        assert!(log.iter().any(|e| e == "word chapter"));
+        assert!(log.iter().any(|e| e == "mark chapter"));
+        assert!(
+            log.iter().position(|e| e == "word Hello")
+                < log.iter().position(|e| e == "mark chapter"),
+            "arrival order preserved"
+        );
+    }
+
+    #[test]
+    fn pump_pitch_replay_honours_stop_and_records_only_fired_events() {
+        // A stop() landing inside the replay (here from the first audio
+        // piece) ends it at that piece: nothing further is handed over
+        // or fired, the collected bytes are exactly what was delivered,
+        // and the returned boundaries list only events that fired.
+        let engine = FloravoxEngine::new("{}");
+        let stream = fixture_stream(
+            vec![floravox_core::synth::AudioChunk {
+                samples: vec![0.25f32; 24_000],
+                first_sample: 0,
+                sample_rate: 24_000,
+            }],
+            vec![
+                word_event("Hello", 0, 0, 200, false),
+                word_event("world", 0, 900, 1000, false),
+            ],
+            Ok(()),
+        );
+        let mut pieces = 0;
+        let mut words = 0;
+        let (bytes, bounds) = engine
+            .pump(
+                stream,
+                0,
+                "Hello world",
+                1.0,
+                1.5,
+                Some(&mut |_pcm: &[u8]| {
+                    pieces += 1;
+                    if pieces == 1 {
+                        engine.stop().unwrap();
+                    }
+                }),
+                Some(&mut |_w: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            pieces, 1,
+            "the replay stops after the piece that saw stop()"
+        );
+        // The word at 0 ms fired before any audio (and before the
+        // stop); the word at 900 ms never does.
+        assert_eq!(words, 1, "only the word before the stop fired");
+        assert_eq!(bytes.len(), 8192, "collected == delivered");
+        assert_eq!(bounds.len(), 1, "boundaries recorded only for fired events");
+        assert_eq!(bounds[0].text, "Hello");
+    }
+
+    #[test]
     fn pump_worker_panic_is_an_error() {
         let engine = FloravoxEngine::new("{}");
         // Result sender dropped WITHOUT sending — worker died mid-run.
@@ -1499,7 +1907,7 @@ mod tests {
             result: result_rx,
         };
         let err = engine
-            .pump(stream, 0, "hi", 1.0, None, None, None, true)
+            .pump(stream, 0, "hi", 1.0, 1.0, None, None, None, true)
             .expect_err("dropped result must be an error");
         assert!(err.0.contains("terminated without a result"), "{err:?}");
     }
@@ -1509,7 +1917,7 @@ mod tests {
         let engine = FloravoxEngine::new("{}");
         let stream = fixture_stream(vec![], vec![], Err(anyhow::anyhow!("inference blew up")));
         let err = engine
-            .pump(stream, 0, "hi", 1.0, None, None, None, true)
+            .pump(stream, 0, "hi", 1.0, 1.0, None, None, None, true)
             .expect_err("worker error must surface");
         assert!(err.0.contains("inference blew up"), "{err:?}");
     }
@@ -1536,6 +1944,7 @@ mod tests {
                 stream,
                 1,
                 "Hello",
+                1.0,
                 1.0,
                 Some(&mut |_: &[u8]| {
                     audio_fired.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1579,6 +1988,7 @@ mod tests {
                 stream,
                 0,
                 "Hello chapter",
+                1.0,
                 1.0,
                 Some(&mut |_: &[u8]| {}),
                 Some(&mut |w: &str, _s, _e, off, len, est| {

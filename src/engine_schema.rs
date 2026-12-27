@@ -378,7 +378,7 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::text("referenceText", "Reference transcript"),
             ],
             EngineCapabilityInfo::new(true, true, true, true, false, false, false, true)
-                .note("Word timings are estimates; pitch is a crude resampling shift"),
+                .note("Word timings are estimates; pitch is a duration-preserving shift"),
         )),
         "qwen3-local" => Some((
             vec![
@@ -390,8 +390,8 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::number("topK", "Top-K").default("50"),
                 SetupField::number("maxTokens", "Max audio tokens").default("4096"),
             ],
-            EngineCapabilityInfo::new(true, false, true, true, false, false, false, true)
-                .note("Word timings are estimates; pitch is ignored"),
+            EngineCapabilityInfo::new(true, true, true, true, false, false, false, true)
+                .note("Word timings are estimates; rate/pitch are WSOLA post-processing on the batch route (a request for either switches streaming to batch)"),
         )),
         "omnivoice-local" => Some((
             vec![
@@ -410,8 +410,8 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::file("wordAligner", "MMS aligner ONNX")
                     .help("Optional (word-align feature): real word boundaries via CTC forced alignment; see scripts/aligner/README.md"),
             ],
-            EngineCapabilityInfo::new(true, false, true, true, false, false, false, true).note(
-                "Pitch is ignored; volume is PCM gain; word timings are real when wordAligner is set (CTC forced alignment), estimated otherwise; \
+            EngineCapabilityInfo::new(true, true, true, true, false, false, false, true).note(
+                "Pitch is a duration-preserving post-shift applied after the stream is collected (replayed in step with the boundaries; no progressivity); volume is PCM gain; word timings are real when wordAligner is set (CTC forced alignment), estimated otherwise; \
                       the advertised language list comes from the runtime's own table (GH #64)",
             ),
         )),
@@ -441,8 +441,8 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::text("p2gLang", "P2G language tag")
                     .help("Optional: the ByT5 model tag (e.g. eng-US); default = the engine's language"),
             ],
-            EngineCapabilityInfo::new(false, false, true, true, false, true, false, true).note(
-                "Native streaming (very low latency); no SSML parser, marks, rate or pitch (rate/pitch ignored, volume is PCM gain); \
+            EngineCapabilityInfo::new(true, false, true, true, false, true, false, true).note(
+                "Native streaming (very low latency; a rate other than 1.0 switches delivery to buffered until completion); no SSML parser, marks or pitch (rate is a pitch-preserving stretch, volume is PCM gain); \
                  word timings estimated unless the word-align middleware is configured; IPA <phoneme> via the P2G middleware when p2gModel is set. \
                  ENGLISH 31m MODEL: Apache-2.0; the 15-language 40m models are CC-BY-NC 4.0 (non-commercial) and voices have their own terms",
             ),
@@ -456,8 +456,8 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                     .help("\"true\" or an ISO 639-3 code (e.g. \"hin\") to force per-language G2P"),
                 SetupField::text("speaker", "Speaker"),
             ],
-            EngineCapabilityInfo::new(true, false, true, true, false, false, false, true)
-                .note("Measured word timings from the duration tensor; pitch is not applied"),
+            EngineCapabilityInfo::new(true, true, true, true, false, false, false, true)
+                .note("Measured word timings from the duration tensor; pitch is a duration-preserving post-shift applied after the utterance is buffered (events replay in step with the audio; no audio until synthesis completes)"),
         )),
         "pocket" => Some((
             vec![
@@ -776,9 +776,11 @@ mod tests {
     /// #177: Phonon streams natively (frame-by-frame through the
     /// `on_chunk`/`stream_with` path) — the capability flag must say so,
     /// and this check keeps a future edit from regressing it silently.
+    /// Rate is the shared WSOLA stretch (buffered path); pitch is not
+    /// applied.
     #[test]
     #[cfg(feature = "phonon")]
-    fn phonon_declares_native_streaming_and_pcm_only_rate() {
+    fn phonon_declares_native_streaming_stretch_rate_and_no_pitch() {
         let phonon = engine_setup_schemas()
             .into_iter()
             .find(|s| s.id == "phonon")
@@ -787,8 +789,77 @@ mod tests {
             phonon.capabilities.supports_streaming,
             "Phonon streams natively"
         );
-        assert!(!phonon.capabilities.supports_rate, "rate is not applied");
+        assert!(
+            phonon.capabilities.supports_rate,
+            "rate is a pitch-preserving WSOLA stretch"
+        );
+        assert!(
+            !phonon.capabilities.supports_pitch,
+            "pitch is not applied on phonon"
+        );
         assert!(phonon.capabilities.supports_volume, "volume is PCM gain");
+    }
+
+    /// Rate and pitch are honest for every WSOLA-backed engine: the
+    /// flag must only be set where the parameter actually changes the
+    /// audio (the shared stretch/shift in `engine`), and must stay set
+    /// there once shipped.
+    #[test]
+    #[cfg(any(
+        feature = "sherpaonnx",
+        feature = "floravox",
+        feature = "qwen3-local",
+        feature = "omnivoice-local",
+        feature = "phonon"
+    ))]
+    fn wsola_engines_declare_rate_and_pitch_honestly() {
+        fn caps(id: &str) -> EngineCapabilityInfo {
+            engine_setup_schemas()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("{id} in schema"))
+                .capabilities
+        }
+        #[cfg(feature = "sherpaonnx")]
+        {
+            let c = caps("sherpaonnx");
+            assert!(
+                c.supports_rate && c.supports_pitch,
+                "sherpa: native speed + WSOLA pitch"
+            );
+        }
+        #[cfg(feature = "floravox")]
+        {
+            let c = caps("floravox");
+            assert!(
+                c.supports_rate && c.supports_pitch,
+                "floravox: prosody rate + WSOLA pitch"
+            );
+        }
+        #[cfg(feature = "qwen3-local")]
+        {
+            let c = caps("qwen3-local");
+            assert!(
+                c.supports_rate && c.supports_pitch,
+                "qwen3-local: WSOLA rate + pitch"
+            );
+        }
+        #[cfg(feature = "omnivoice-local")]
+        {
+            let c = caps("omnivoice-local");
+            assert!(
+                c.supports_rate && c.supports_pitch,
+                "omnivoice-local: duration-coupled rate + WSOLA pitch"
+            );
+        }
+        #[cfg(feature = "phonon")]
+        {
+            let c = caps("phonon");
+            assert!(
+                c.supports_rate && !c.supports_pitch,
+                "phonon: WSOLA rate, no pitch"
+            );
+        }
     }
 
     #[test]

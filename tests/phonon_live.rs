@@ -92,6 +92,97 @@ fn phonon_streams_incrementally() {
     );
 }
 
+/// Rate (#213 follow-up): a rate other than 1.0 is a pitch-preserving
+/// stretch of the whole utterance — duration scales with ~1/rate — and
+/// it switches live delivery to buffered: even with the `streaming`
+/// credential the audio arrives at completion, not frame by frame.
+#[test]
+#[ignore = "needs PHONON_MODEL (the checkpoint folder on disk)"]
+fn phonon_rate_stretches_and_forces_buffered_delivery() {
+    let Some(creds) = creds() else {
+        eprintln!("PHONON_MODEL not set; skipping");
+        return;
+    };
+    let text = "Rate is a stretch of the whole utterance.";
+    // (chunks, bytes, fraction of the call that remained when the
+    // first chunk arrived)
+    let measure = |creds: &str, rate: f32| -> (usize, usize, f64) {
+        let engine = create_engine("phonon", creds).expect("engine");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let first = Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
+        let (c, b, f) = (Arc::clone(&calls), Arc::clone(&bytes), Arc::clone(&first));
+        let start = std::time::Instant::now();
+        engine
+            .speak(
+                text,
+                None,
+                rate,
+                1.0,
+                1.0,
+                Some(&mut move |pcm: &[u8]| {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    b.fetch_add(pcm.len(), Ordering::Relaxed);
+                    f.lock()
+                        .unwrap()
+                        .get_or_insert_with(std::time::Instant::now);
+                }),
+                None,
+                None,
+            )
+            .expect("synthesis");
+        let end = std::time::Instant::now();
+        let elapsed = end.duration_since(start).as_secs_f64();
+        let remaining = end
+            .duration_since(first.lock().unwrap().unwrap_or(end))
+            .as_secs_f64();
+        (
+            calls.load(Ordering::Relaxed),
+            bytes.load(Ordering::Relaxed),
+            remaining / elapsed,
+        )
+    };
+    let (_, base, _) = measure(&creds, 1.0);
+    assert!(base > 24_000, "a second of audio at least: {base} bytes");
+    let (_, fast, _) = measure(&creds, 1.5);
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = fast as f64 / base as f64;
+    assert!(
+        (ratio - 1.0 / 1.5).abs() < 0.08,
+        "rate 1.5 shortens to ~2/3: ratio {ratio:.3}"
+    );
+    // With `streaming` on, rate 1.0 delivers live: the first chunk
+    // arrives while most of the generation is still to come. Rate 1.5
+    // buffers the utterance (the stretch needs it whole), so nothing
+    // arrives until generation is over — only the stretch and the
+    // hand-over remain after the first chunk.
+    let streaming = serde_json::json!({
+        "modelPath": std::env::var("PHONON_MODEL").unwrap(),
+        "language": "en",
+        "streaming": "true"
+    })
+    .to_string();
+    let (live_calls, _, live_remaining) = measure(&streaming, 1.0);
+    let (_, buffered_bytes, buffered_remaining) = measure(&streaming, 1.5);
+    assert!(live_calls > 1, "rate 1.0 streams: {live_calls} chunks");
+    assert!(
+        buffered_remaining < 0.2,
+        "buffered: the first chunk lands at the end ({buffered_remaining:.2})"
+    );
+    // Relative, so a faster machine (shorter generation, same TTFB)
+    // cannot flip it: live delivery starts well before buffered would.
+    assert!(
+        live_remaining > buffered_remaining + 0.1,
+        "live starts earlier than buffered ({live_remaining:.2} vs {buffered_remaining:.2})"
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let buffered_ratio = buffered_bytes as f64 / base as f64;
+    assert!(
+        (buffered_ratio - 1.0 / 1.5).abs() < 0.08,
+        "the buffered stretch keeps the duration: {buffered_bytes} bytes vs {base}"
+    );
+}
+
 /// WAV output (#177): a RIFF header at the model's 24 kHz wrapping the
 /// same PCM the streaming path delivers.
 #[test]
