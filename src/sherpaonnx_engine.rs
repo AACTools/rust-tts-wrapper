@@ -3033,6 +3033,16 @@ mod tests {
             })
             .collect();
         let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        // Zero-crossing fundamental over the steady middle half.
+        #[allow(clippy::cast_precision_loss)]
+        let freq = |x: &[f32]| {
+            let mid = &x[x.len() / 4..x.len() * 3 / 4];
+            let crossings = mid
+                .windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count();
+            crossings as f32 / (2.0 * mid.len() as f32 / sr as f32)
+        };
         for pitch in [2.0_f32, 0.5, 1.5] {
             let out = apply_volume_and_pitch(&samples, 1.0, pitch, sr);
             assert_eq!(out.len(), samples.len(), "pitch {pitch}: length");
@@ -3041,6 +3051,12 @@ mod tests {
                 (peak(&out) - 1.0).abs() < 0.1,
                 "pitch {pitch}: level kept, peak {}",
                 peak(&out)
+            );
+            let want = 200.0 * pitch;
+            assert!(
+                (freq(&out) - want).abs() < want * 0.15,
+                "pitch {pitch}: fundamental {} Hz, want ~{want}",
+                freq(&out)
             );
         }
         // A sub-frame input passes through the stretch's floor

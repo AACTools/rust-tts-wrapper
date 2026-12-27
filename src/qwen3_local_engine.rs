@@ -659,22 +659,24 @@ fn fire_estimated_boundaries(
     cb: crate::engine::OnBoundaryCallback<'_>,
 ) {
     for b in weighted_boundaries_scaled(plain, total_secs) {
-        fire_estimated_boundaries_step(&b.text, b.offset, b.duration, cb);
+        fire_estimated_boundaries_step(&b.text, b.offset, b.duration, 0.0, &mut *cb);
     }
 }
 
 /// Deliver a whole PCM16 buffer in step with its estimated boundaries:
 /// the audio up to each word, then the word — the in-step pattern the
 /// other buffered paths use, so a host that places events at the
-/// current audio position keeps words aligned with sound. `stop()` is
-/// checked between pieces and before each event; returns `false` when
-/// a stop cut the delivery short.
+/// current audio position keeps words aligned with sound. `offset_secs`
+/// shifts the reported times (SSML segments after the first). `stop()`
+/// is checked between pieces and before each event; returns `false`
+/// when a stop cut the delivery short.
 fn deliver_batch_in_step(
     pcm: &[u8],
     plain: &str,
     sample_rate: i32,
-    mut on_audio: Option<crate::engine::OnAudioCallback<'_>>,
-    on_boundary: Option<crate::engine::OnBoundaryCallback<'_>>,
+    offset_secs: f32,
+    on_audio: &mut Option<crate::engine::OnAudioCallback<'_>>,
+    on_boundary: &mut Option<crate::engine::OnBoundaryCallback<'_>>,
 ) -> bool {
     let boundaries = on_boundary.is_some().then(|| {
         #[allow(clippy::cast_precision_loss)]
@@ -682,6 +684,8 @@ fn deliver_batch_in_step(
         weighted_boundaries_scaled(plain, total_secs)
     });
     let sr = u64::try_from(sample_rate.max(1)).unwrap_or(1);
+    #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
+    let offset_ms = (offset_secs * 1000.0) as u64;
     let mut delivered = 0usize; // bytes
     let mut deliver_to = |pos: usize| -> bool {
         let pos = pos.min(pcm.len()).max(delivered);
@@ -696,31 +700,33 @@ fn deliver_batch_in_step(
         delivered = pos;
         true
     };
-    if let Some((bcb, boundaries)) = on_boundary.zip(boundaries) {
+    if let Some((bcb, boundaries)) = on_boundary.as_deref_mut().zip(boundaries) {
         for b in &boundaries {
             // Bytes per millisecond at this rate, in u64 so a long
             // utterance cannot overflow a 32-bit target.
-            let pos = usize::try_from(b.offset * sr * 2 / 1000).unwrap_or(usize::MAX);
+            let pos = usize::try_from((offset_ms + b.offset) * sr * 2 / 1000).unwrap_or(usize::MAX);
             if !deliver_to(pos) || qwen_cancel_requested() {
                 return false;
             }
-            fire_estimated_boundaries_step(&b.text, b.offset, b.duration, bcb);
+            fire_estimated_boundaries_step(&b.text, b.offset, b.duration, offset_secs, bcb);
         }
     }
     deliver_to(usize::MAX)
 }
 
 /// One estimated boundary (no source offsets: -1 per the contract).
+#[allow(clippy::type_complexity)]
 fn fire_estimated_boundaries_step(
     text: &str,
     offset: u64,
     duration: u64,
-    cb: crate::engine::OnBoundaryCallback<'_>,
+    offset_secs: f32,
+    cb: &mut (dyn FnMut(&str, f32, f32, i32, i32, bool) + '_),
 ) {
     #[allow(clippy::cast_precision_loss)]
-    let start = offset as f32 / 1000.0;
+    let start = offset_secs + offset as f32 / 1000.0;
     #[allow(clippy::cast_precision_loss)]
-    let end = (offset + duration) as f32 / 1000.0;
+    let end = offset_secs + (offset + duration) as f32 / 1000.0;
     cb(text, start, end, -1, -1, true);
 }
 
@@ -742,11 +748,11 @@ fn post_process_pcm16(pcm: &[u8], sample_rate: i32, rate: f32, pitch: f32, gain:
 
 /// Synthesise a list of segments with silence gaps between them,
 /// concatenating the PCM and firing marks at segment boundaries.
-/// Ordering contract: within a segment all audio is delivered first,
-/// then its estimated boundaries (post-hoc per segment, unlike the
-/// whole-utterance batch route's in-step delivery) — marks fire at
-/// segment starts. A stop() is honoured between segments, after each
-/// synthesis, between audio pieces, and during break silence.
+/// Within each segment audio and estimated boundaries are delivered
+/// in step (offset by the accumulated segment time), like the
+/// whole-utterance batch route; marks fire at segment starts. A
+/// stop() is honoured between segments, after each synthesis, between
+/// audio pieces, and during break silence.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 #[cfg(feature = "ssml-expand")]
 fn speak_segments(
@@ -808,28 +814,17 @@ fn speak_segments(
         let pcm_bytes = post_process_pcm16(&pcm_bytes, pcm_rate, rate, pitch, gain);
         let seg_dur = pcm_bytes.len() as f32 / (sr as f32 * 2.0);
 
-        // deliver audio (pcm_bytes are already LE i16 bytes); a stop()
-        // between pieces (or from inside a callback) ends the utterance
-        if let Some(cb) = on_audio.as_mut() {
-            for chunk in pcm_bytes.chunks(7200) {
-                if qwen_cancel_requested() {
-                    return Ok(());
-                }
-                cb(chunk);
-            }
-        }
-
-        // fire boundaries for this segment, offset by accumulated time
-        if let Some(cb) = on_boundary.as_mut() {
-            let boundaries = crate::engine::weighted_boundaries_scaled(seg_text, seg_dur);
-            for b in &boundaries {
-                if qwen_cancel_requested() {
-                    return Ok(());
-                }
-                let start = offset_secs + b.offset as f32 / 1000.0;
-                let end = offset_secs + (b.offset + b.duration) as f32 / 1000.0;
-                cb(&b.text, start, end, -1, -1, true);
-            }
+        // deliver this segment in step (offset by accumulated time);
+        // a stop() between pieces ends the utterance here
+        if !deliver_batch_in_step(
+            &pcm_bytes,
+            seg_text,
+            pcm_rate,
+            offset_secs,
+            &mut on_audio,
+            &mut on_boundary,
+        ) {
+            return Ok(());
         }
 
         offset_secs += seg_dur;
@@ -855,7 +850,7 @@ impl TtsEngine for Qwen3LocalEngine {
         pitch: f32,
         volume: f32,
         mut on_audio: Option<crate::engine::OnAudioCallback>,
-        on_boundary: Option<crate::engine::OnBoundaryCallback>,
+        mut on_boundary: Option<crate::engine::OnBoundaryCallback>,
         on_mark: Option<crate::engine::OnMarkCallback>,
     ) -> TtsResult<()> {
         // Per-utterance cancel reset, BEFORE any route: the SSML-segments
@@ -944,7 +939,7 @@ impl TtsEngine for Qwen3LocalEngine {
             // Batch route: hand the buffer over in step with its
             // boundaries (audio up to each word, then the word), as the
             // other buffered paths do; a stop() mid-delivery ends it.
-            if !deliver_batch_in_step(&pcm, &plain, rate, on_audio, on_boundary) {
+            if !deliver_batch_in_step(&pcm, &plain, rate, 0.0, &mut on_audio, &mut on_boundary) {
                 return Ok(());
             }
             return Ok(());
@@ -1090,10 +1085,11 @@ mod nuget_build_tests {
             &pcm,
             "one two three",
             24_000,
-            Some(&mut move |c: &[u8]| {
+            0.0,
+            &mut Some(&mut move |c: &[u8]| {
                 audio_log.borrow_mut().push(format!("audio {}", c.len()));
             }),
-            Some(
+            &mut Some(
                 &mut move |w: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
                     word_log.borrow_mut().push(format!("word {w} {start}"));
                 }
@@ -1149,8 +1145,9 @@ mod nuget_build_tests {
             &pcm,
             "one two three",
             24_000,
-            Some(&mut |_| pieces += 1),
-            Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
+            0.0,
+            &mut Some(&mut |_| pieces += 1),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
         ));
         assert_eq!((pieces, words), (0, 0));
         reset_cancel_for_tests();
@@ -1163,8 +1160,9 @@ mod nuget_build_tests {
             &pcm,
             "one two three",
             24_000,
-            Some(&mut |_| pieces += 1),
-            Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| {
+            0.0,
+            &mut Some(&mut |_| pieces += 1),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| {
                 words += 1;
                 stop_for_tests();
             }),
@@ -1182,11 +1180,12 @@ mod nuget_build_tests {
             &pcm,
             "one two three",
             24_000,
-            Some(&mut |_| {
+            0.0,
+            &mut Some(&mut |_| {
                 pieces += 1;
                 stop_for_tests();
             }),
-            Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
+            &mut Some(&mut |_: &str, _: f32, _: f32, _: i32, _: i32, _: bool| words += 1),
         ));
         assert_eq!(pieces, 1, "only the piece that saw stop() was delivered");
         assert_eq!(
@@ -1194,6 +1193,40 @@ mod nuget_build_tests {
             "the word at 0 ms fired before the audio; none after"
         );
         reset_cancel_for_tests();
+
+        // Offset (SSML segments after the first): times shift by the
+        // offset and the audio is delivered up to the shifted positions.
+        let mut last_start = 0.0f32;
+        let mut audio_before_first = None;
+        let audio = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let mut audio_cb = {
+            let audio = std::rc::Rc::clone(&audio);
+            move |c: &[u8]| audio.set(audio.get() + c.len())
+        };
+        let mut word_cb = |_: &str, start: f32, _: f32, _: i32, _: i32, _: bool| {
+            if audio_before_first.is_none() {
+                audio_before_first = Some(audio.get());
+            }
+            last_start = start;
+        };
+        assert!(deliver_batch_in_step(
+            &pcm,
+            "one two three",
+            24_000,
+            0.5,
+            &mut Some(&mut audio_cb),
+            &mut Some(&mut word_cb),
+        ));
+        assert_eq!(
+            audio_before_first,
+            Some(24_000),
+            "half a second precedes word one"
+        );
+        assert!(
+            last_start >= 0.5,
+            "times shifted by the offset: {last_start}"
+        );
+        assert_eq!(audio.get(), 48_000);
     }
 
     /// Regression: a stop() from an earlier utterance must not mute
