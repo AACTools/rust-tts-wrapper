@@ -1332,6 +1332,13 @@ impl TtsEngine for FloravoxEngine {
         "floravox"
     }
 
+    /// #237: rate stays native `<prosody rate>` and streams; a pitch
+    /// request buffers the utterance and replays it in step. Without an
+    /// audio callback the pump only collects.
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio && (request.pitch - 1.0).abs() < f32::EPSILON
+    }
+
     /// floravox word timings by tier: measured (duration-patched voices),
     /// student sidecar, or proportional estimates — the `estimated` flag
     /// on each boundary reports which tier produced it. Audio/boundaries
@@ -1838,6 +1845,26 @@ mod tests {
                 < log.iter().position(|e| e == "mark chapter"),
             "arrival order preserved"
         );
+    }
+
+    /// #237: rate stays native and streaming; a pitch request buffers;
+    /// nothing is handed over without an audio callback.
+    #[test]
+    fn streams_at_is_false_for_a_pitch_request() {
+        use crate::engine::RequestShape;
+        let engine = FloravoxEngine::new("{}");
+        let shape = |rate, pitch, wants_audio, wants_boundaries| RequestShape {
+            rate,
+            pitch,
+            voice: None,
+            wants_audio,
+            wants_boundaries,
+        };
+        assert!(engine.streams_at(shape(1.0, 1.0, true, true)));
+        assert!(engine.streams_at(shape(1.7, 1.0, true, true)));
+        assert!(!engine.streams_at(shape(1.0, 1.2, true, true)));
+        assert!(!engine.streams_at(shape(1.7, 0.8, true, false)));
+        assert!(!engine.streams_at(shape(1.0, 1.0, false, true)));
     }
 
     #[test]

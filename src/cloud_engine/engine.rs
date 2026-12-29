@@ -1548,6 +1548,29 @@ impl TtsEngine for CloudEngine {
             _ => "cloud",
         }
     }
+
+    /// #237: only the body-streaming providers hand audio over as it
+    /// arrives. The WebSocket providers stream in real time; Gemini,
+    /// ElevenLabs with timestamps and Google answer with one JSON
+    /// document, delivered when the response completes; without an
+    /// audio callback nothing is handed over during the request.
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        let id = self.config.provider_id.as_str();
+        // WebSocket providers stream in real time (Azure uses the socket
+        // when boundaries are requested and streams the REST body
+        // otherwise).
+        if matches!(id, "edge" | "qwen" | "azure") {
+            return request.wants_audio;
+        }
+        // One JSON document, delivered when the response completes.
+        // (ElevenLabs only takes the timestamps variant when boundaries
+        // are requested; its degraded retry streams, which the query
+        // conservatively reports as buffered.)
+        if matches!(id, "gemini" | "google") || (id == "elevenlabs" && request.wants_boundaries) {
+            return false;
+        }
+        request.wants_audio
+    }
 }
 
 /// Create a cloud engine from a JSON credentials string.

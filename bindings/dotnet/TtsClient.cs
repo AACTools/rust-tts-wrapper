@@ -94,6 +94,8 @@ public static class Native
     [DllImport(Lib)] public static extern IntPtr tts_get_voices_json(IntPtr ctx);
     [DllImport(Lib)] public static extern IntPtr tts_get_engine_setups_json();
     [DllImport(Lib)] public static extern int tts_check_credentials(IntPtr ctx);
+    // #237: does this context's engine hand audio over live at this rate/pitch?
+    [DllImport(Lib)] public static extern int tts_engine_streams(IntPtr ctx, float rate, float pitch);
 
     // #102 model-management additions (ABI-additive, PR #103).
     [DllImport(Lib)] public static extern IntPtr tts_models_json([MarshalAs(UnmanagedType.LPUTF8Str)] string? engineId);
@@ -405,6 +407,15 @@ public class TtsClient : IDisposable
     public void SetVoice(string voiceId) { ThrowIfDisposed(); Native.tts_set_voice(_ctx, voiceId); }
     public void SetRate(float rate) { ThrowIfDisposed(); Native.tts_set_rate(_ctx, rate); }
     public void SetPitch(float pitch) { ThrowIfDisposed(); Native.tts_set_pitch(_ctx, pitch); }
+
+    /// Whether this engine hands audio over live at this rate/pitch (#237).
+    /// False means it finishes (or buffers) the whole utterance first, so a
+    /// no-audio watchdog should split the text.
+    public bool EngineStreams(float rate, float pitch)
+    {
+        ThrowIfDisposed();
+        return Native.tts_engine_streams(_ctx, rate, pitch) != 0;
+    }
     public void SetVolume(float volume) { ThrowIfDisposed(); Native.tts_set_volume(_ctx, volume); }
 
     // --- callbacks -----------------------------------------------------

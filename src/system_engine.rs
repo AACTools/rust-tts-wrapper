@@ -162,6 +162,11 @@ impl TtsEngine for SystemEngine {
     fn engine_id(&self) -> &'static str {
         "system"
     }
+    /// #237: the daemon plays the audio; `on_audio` is never invoked, so
+    /// nothing is ever handed to the host during a request.
+    fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

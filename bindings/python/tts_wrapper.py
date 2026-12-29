@@ -135,6 +135,8 @@ def _load_lib():
     _lib.tts_set_rate.argtypes = [ctypes.c_void_p, ctypes.c_float]
     _lib.tts_set_pitch.restype = None
     _lib.tts_set_pitch.argtypes = [ctypes.c_void_p, ctypes.c_float]
+    _lib.tts_engine_streams.restype = ctypes.c_int32
+    _lib.tts_engine_streams.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float]
     _lib.tts_set_volume.restype = None
     _lib.tts_set_volume.argtypes = [ctypes.c_void_p, ctypes.c_float]
     _lib.tts_set_on_audio.restype = None
@@ -632,6 +634,16 @@ class TTSClient:
 
     def set_volume(self, volume: float) -> None:
         self._lib.tts_set_volume(self._ctx, ctypes.c_float(volume))
+
+    def engine_streams(self, rate: float = 1.0, pitch: float = 1.0) -> bool:
+        """Whether this engine hands audio over live at this rate/pitch
+        (#237): False means it finishes (or buffers) the whole utterance
+        first, so a no-audio watchdog should split the text."""
+        return bool(
+            self._lib.tts_engine_streams(
+                self._ctx, ctypes.c_float(rate), ctypes.c_float(pitch)
+            )
+        )
 
     # --- callbacks -----------------------------------------------------
 

@@ -604,6 +604,12 @@ impl TtsEngine for PocketTtsEngine {
         "pocket-timing"
     }
 
+    /// #237: the whole utterance is synthesised, then handed over in one
+    /// buffer — not live, at any rate or pitch.
+    fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
+        false
+    }
+
     fn synth_to_bytes(
         &self,
         text: &str,

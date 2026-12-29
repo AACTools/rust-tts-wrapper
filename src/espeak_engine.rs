@@ -362,4 +362,12 @@ impl TtsEngine for EspeakEngine {
     fn engine_id(&self) -> &'static str {
         "espeak-ng"
     }
+
+    /// #237: without a boundary callback eSpeak streams chunks as it
+    /// synthesises; with one the utterance is buffered so events can
+    /// precede their PCM (upstream only attaches them to the final
+    /// chunk).
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio && !request.wants_boundaries
+    }
 }

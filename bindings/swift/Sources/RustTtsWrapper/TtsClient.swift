@@ -559,6 +559,13 @@ public final class TtsClient: @unchecked Sendable {
         guard let ctx else { return }
         tts_set_pitch(ctx, pitch)
     }
+    /// Whether this engine hands audio over live at this rate/pitch (#237).
+    /// `false` means it finishes (or buffers) the whole utterance first, so a
+    /// no-audio watchdog should split the text.
+    public func streams(rate: Float = 1.0, pitch: Float = 1.0) -> Bool {
+        guard let ctx else { return false }
+        return tts_engine_streams(ctx, rate, pitch) != 0
+    }
     public func setVolume(_ volume: Float) {
         guard let ctx else { return }
         tts_set_volume(ctx, volume)
@@ -1204,6 +1211,7 @@ private final class CallbackBox<T> {
 @_cdecl("tts_set_rate") public func ttsSetRate(_ ctx: OpaquePointer?, _ rate: Float) {}
 @_cdecl("tts_set_pitch") public func ttsSetPitch(_ ctx: OpaquePointer?, _ pitch: Float) {}
 @_cdecl("tts_set_volume") public func ttsSetVolume(_ ctx: OpaquePointer?, _ volume: Float) {}
+@_cdecl("tts_engine_streams") public func ttsEngineStreams(_ ctx: OpaquePointer?, _ rate: Float, _ pitch: Float) -> Int32 { 0 }
 @_cdecl("tts_set_on_audio") public func ttsSetOnAudio(_ ctx: OpaquePointer?, _ cb: UnsafeRawPointer?, _ userdata: UnsafeRawPointer?) {}
 @_cdecl("tts_set_on_boundary") public func ttsSetOnBoundary(_ ctx: OpaquePointer?, _ cb: UnsafeRawPointer?, _ userdata: UnsafeRawPointer?) {}
 @_cdecl("tts_get_voices") public func ttsGetVoices(_ ctx: OpaquePointer?, _ voices: UnsafeMutablePointer<UnsafeMutablePointer<TtsVoiceC>?>?, _ count: UnsafeMutablePointer<Int32>?) -> Int32 { -1 }

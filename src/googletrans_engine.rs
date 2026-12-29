@@ -284,6 +284,12 @@ impl TtsEngine for GoogleTranslateEngine {
     fn engine_id(&self) -> &'static str {
         "googletrans"
     }
+    /// #237: each ~100-character chunk is fetched and decoded whole
+    /// before delivery — for text that fits one chunk nothing arrives
+    /// until the utterance is finished.
+    fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

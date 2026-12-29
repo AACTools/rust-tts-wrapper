@@ -279,6 +279,32 @@ void tts_set_voice(struct tts_ctx *ctx, const char *voice_id);
 void tts_set_rate(struct tts_ctx *ctx, float rate);
 
 /**
+ * Whether the engine will hand audio to this context's `on_audio`
+ * callback during a request at `rate`/`pitch` (#237), i.e. before the
+ * whole utterance is finished.
+ *
+ * Returns `1` when audio is delivered as it is synthesised, `0` when
+ * the engine must finish (or buffer) the whole utterance first —
+ * because it applies rate or pitch to the finished audio, delivers
+ * one buffer at the end, answers with a single JSON document, or (the
+ * OS-playback engines: system, SAPI, AVSpeech) never invokes
+ * `on_audio` at all. Register `on_audio` (and any boundary callback)
+ * before asking: engines track what is registered. A host with a
+ * no-audio watchdog (macOS kills a speech request that has produced
+ * no audio for ten seconds) can split its text when the answer is `0`
+ * without knowing each engine's rule. The request's text is not
+ * visible here: shapes an engine batches anyway (qwen3-local SSML
+ * with `<break>`) are not reflected.
+ *
+ * A null `ctx` returns `0` and sets the global error message.
+ *
+ * # Safety
+ *
+ * `ctx` must be valid.
+ */
+int32_t tts_engine_streams(struct tts_ctx *ctx, float rate, float pitch);
+
+/**
  * Set the speech pitch (1.0 = normal).
  *
  * # Safety

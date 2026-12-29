@@ -233,6 +233,11 @@ impl TtsEngine for AvSynthEngine {
     fn engine_id(&self) -> &'static str {
         "avsynth"
     }
+    /// #237: AVSpeechSynthesizer plays the audio; `on_audio` is never invoked, so
+    /// nothing is ever handed to the host during a request.
+    fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
+        false
+    }
 }
 
 /// Strip XML/SSML tags from `input`, leaving only the inner text.

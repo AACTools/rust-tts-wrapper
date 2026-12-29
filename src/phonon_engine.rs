@@ -36,6 +36,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+/// Whether the delivery for these settings is live (#237): the rate
+/// stretch needs the whole utterance, so only rate 1.0 can stream; with
+/// a boundary consumer the `streaming` credential switches the in-step
+/// buffered default to live.
+fn live_delivery(rate: f32, wants_boundaries: bool, streaming_cred: bool) -> bool {
+    (rate - 1.0).abs() < f32::EPSILON && (!wants_boundaries || streaming_cred)
+}
+
 /// The checkpoint's output rate (the Mimi codec's 24 kHz; the live
 /// tests assert it from the delivered audio).
 pub(crate) const PHONON_SAMPLE_RATE: u32 = 24_000;
@@ -557,6 +565,15 @@ impl TtsEngine for PhononEngine {
         "phonon"
     }
 
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio
+            && live_delivery(
+                request.rate,
+                request.wants_boundaries,
+                self.params.streaming,
+            )
+    }
+
     fn check_credentials_status(&self) -> TtsResult<crate::engine::CredentialCheck> {
         // Local engine: the checkpoint loaded at construction.
         Ok(crate::engine::CredentialCheck::Verified)
@@ -565,6 +582,29 @@ impl TtsEngine for PhononEngine {
 
 #[cfg(test)]
 mod tests {
+    use super::live_delivery;
+
+    /// #237: only rate 1.0 streams; a boundary consumer needs the
+    /// `streaming` credential to get live delivery.
+    #[test]
+    fn live_delivery_follows_rate_and_streaming_credential() {
+        assert!(live_delivery(1.0, false, false));
+        assert!(live_delivery(1.0, false, true));
+        assert!(
+            !live_delivery(1.0, true, false),
+            "boundaries: buffered by default"
+        );
+        assert!(
+            live_delivery(1.0, true, true),
+            "streaming credential opts in"
+        );
+        assert!(
+            !live_delivery(0.825, false, false),
+            "a rate stretch buffers"
+        );
+        assert!(!live_delivery(0.825, false, true));
+        assert!(!live_delivery(1.5, true, true));
+    }
     use super::*;
 
     #[test]

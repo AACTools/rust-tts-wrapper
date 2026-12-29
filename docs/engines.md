@@ -15,7 +15,7 @@ build contains.
 | Qwen3-TTS local | Local (qwen3-tts.cpp, GGML) | Model dir (+ lib via `QWEN3_TTS_LIB`) | After generation | 10 languages + any reference audio | Estimated | Stripped |
 | OmniVoice local | Local (omnivoice.cpp, GGML, 646 languages) | Model + codec GGUFs (+ lib via `OMNIVOICE_LIB`) | After generation | Runtime language table | Estimated | Stripped |
 | floravox | Local (piper/MMS/Matcha/Kokoro ONNX — ~1,100 languages) | Model dir | Streamed (per segment) | Filesystem scan | **Measured** (patched) / student / estimated | Native SSML |
-| Pocket (Kyutai) | Local (phoneme ONNX bundle + donor wav) | Bundle dir | Frame-by-frame | Reference wav | **Measured** (attention tap) | Native SSML + IPA |
+| Pocket (Kyutai) | Local (phoneme ONNX bundle + donor wav) | Bundle dir | After synthesis (one buffer) | Reference wav | **Measured** (attention tap) | Native SSML + IPA |
 | Phonon (Gradium) | Local (pure-Rust `ptts` runtime) | Checkpoint dir | **Native** (frame-by-frame, <20 ms TTFB) | Registered voices | Estimated (aligner-capable) | Stripped |
 | Azure | Cloud | Key + Region | Real-time (WS) / streamed (REST) | API | **Real** (WS) | Platform-aware |
 | Microsoft Edge (Read Aloud) | Cloud | **None** (free) | Real-time (WS) | API | **Real** (WS) | Platform-aware |
@@ -44,14 +44,27 @@ becomes available (REST bodies stream as bytes arrive; Azure/Edge/Qwen
 deliver over WebSockets). Google and ElevenLabs `with-timestamps`
 return one JSON document — an API limitation, not buffering.
 
-**Word boundaries**: `estimated` fires progressively during streaming,
-anchored to delivered audio; measured timings come from provider data
-or model internals. Offsets are UTF-8 bytes into the submitted text
-(SAPI: UTF-16 units; Azure: provider units).
+Whether audio is handed over live depends on the engine, the request's
+rate and pitch, and what the host registered. Hosts with a no-audio
+watchdog ask the wrapper instead of hard-coding the rules:
+`tts_engine_streams(ctx, rate, pitch)` returns 1 when the engine
+delivers audio through `on_audio` during the request and 0 when it must
+finish the whole utterance first — register `on_audio` (and any
+boundary callback) before asking.
 
-**Speech Markdown** input is auto-detected and converted to the
-engine's dialect via
-[speechmarkdown-rust](https://github.com/AACTools/speechmarkdown-rust).
+| Engine | 1 (live) when |
+|---|---|
+| Sherpa-ONNX | an audio callback is registered (rate is in the model, pitch is a per-sentence shift) |
+| floravox, omnivoice-local | audio callback, pitch == 1.0 (a pitch request buffers and replays in step) |
+| qwen3-local | audio callback, rate == 1.0, pitch == 1.0, and a plain or `icl:` voice (`emb:` and reference-file clones batch) |
+| Phonon | audio callback, rate == 1.0, and either no boundary callback or the `streaming` credential |
+| Cloud | audio callback, and the provider streams: Edge / Qwen (WebSocket), Azure (WebSocket with boundaries, streamed body otherwise), the body-streaming providers (OpenAI, Cartesia, …). Gemini and Google, and ElevenLabs when boundaries are requested, answer with one JSON document — 0 |
+| espeak-ng | audio callback and no boundary callback (with one the utterance is buffered so events precede their PCM) |
+| Pocket, Google Translate | never: the whole utterance, chunk, or response is produced before delivery |
+| System, SAPI, AVSpeech | never: the OS voice plays the audio; `on_audio` is not invoked |
+
+The request's text is not visible to the query, so qwen3-local SSML
+with `<break>` (per-segment batch) is not reflected.
 
 ## Credential keys
 
@@ -71,7 +84,7 @@ Canonical keys per engine (also available at runtime via
 | playht | `apiKey`, `userId` |
 | watson | `apiKey`, `region`, `instanceId` |
 | witai | `token` |
-| sherpaonnx | `modelPath`, `modelId`, `numThreads`, `numSteps`, `provider`, `referenceAudio`, `referenceText`, `lexiconCompat`, `lexiconCachePath` |
+| sherpaonnx | `modelPath`, `modelId`, `numThreads`, `numSteps`, `provider`, `referenceAudio`, `referenceText`, `seed`, `lexiconCompat`, `lexiconCachePath` |
 
 `modelPath` is the models **root** directory, not the model's own
 folder: the engine appends the model id itself (`<modelPath>/<modelId>`

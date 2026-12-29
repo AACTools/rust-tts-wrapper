@@ -216,6 +216,10 @@ impl TtsEngine for PronouncingEngine {
         self.inner.engine_id()
     }
 
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        self.inner.streams_at(request)
+    }
+
     fn synth_to_bytes(
         &self,
         text: &str,
