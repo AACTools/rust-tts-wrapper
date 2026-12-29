@@ -84,7 +84,7 @@ Canonical keys per engine (also available at runtime via
 | playht | `apiKey`, `userId` |
 | watson | `apiKey`, `region`, `instanceId` |
 | witai | `token` |
-| sherpaonnx | `modelPath`, `modelId`, `numThreads`, `numSteps`, `provider`, `referenceAudio`, `referenceText`, `seed`, `lexiconCompat`, `lexiconCachePath` |
+| sherpaonnx | `modelPath`, `modelId`, `numThreads`, `numSteps`, `provider`, `referenceAudio`, `referenceText`, `seed`, `rateMode`, `lexiconCompat`, `lexiconCachePath` |
 
 `modelPath` is the models **root** directory, not the model's own
 folder: the engine appends the model id itself (`<modelPath>/<modelId>`
@@ -437,12 +437,62 @@ voice in the weights; English (en-US inventory) for now.
 
 ### Sherpa-ONNX models
 
-`rate` is the model's native `speed` (generation-time, so word
-estimates scale with it). `pitch` is applied per sentence batch as a
-duration-preserving WSOLA shift (`engine::pitch_shift`: resample, then
-stretch back by the same factor) — no longer the plain resampling of
-earlier releases, which changed the duration and desynchronised
-boundaries.
+`rate` is the model's native `speed` by default (generation-time, so
+word estimates scale with it). Native speed does not make duration
+follow `1/rate`, and by how much differs per model (#235: on
+piper-en_US-amy-low, 2× speed leaves audio +28 % longer than
+proportional, 0.5× leaves it 20 % short; icefall and kokoro are close to
+proportional already). Measured response: `D(rate) ≈ D(1)·(a/rate +
+1 − a)`, where the scaling fraction `a` is a property of the model
+(≈0.62 amy, ≈0.77 alan, ≈0.59 coqui, ≈1.0 icefall) and fits to 1–5 %.
+
+`rateMode: "proportional"` (opt-in) makes delivered duration track
+`1/rate`:
+
+- **Calibration.** The wrapper measures the model's scaling fraction
+  with a fixed one-sentence phrase — a pair of sub-second syntheses per
+  point — three points at speeds 0.5 / 1.5 / 2.5 the first time a model
+  is used, and later only for an informative requested speed far from
+  every measured one; each speed is tried at most twice per engine
+  instance for a *failed* measurement (an interrupted one is not
+  counted). The request text is never used for calibration, so first
+  audio is not delayed by the utterance's length. A point is recorded
+  only when both halves ran to completion for the request, carry
+  signal (≥ 3 000 samples, peak ≥ 512), and pass a
+  range/monotonicity/informativeness check; a calibration whose points
+  do not fit the model (relative rms > 0.15) is neither adopted nor
+  persisted. A `stop()` during calibration stops the request —
+  cancellation is tracked per request generation, so a queued later
+  request can neither un-stop it nor be silenced by its stale flag.
+  Points persist in `~/.rust-tts-wrapper/sherpa-rate-scaling/<model>.json`,
+  written under a lock and merged with the file.
+- **The request.** The engine receives the speed the model needs for
+  the target, `a / (1/rate − 1 + a)`, kept within 0.3–2.5 (the measured
+  speeds stop at 2.5–3), and a residual pitch-preserving WSOLA stretch
+  `1 / (g·rate)` — `g = a/speed + 1 − a` is the predicted duration at
+  the planned speed relative to `D(1)` — lands the duration on
+  `D(1)/rate`. Without a usable calibration the stretch alone does it
+  (no assumption about the model). Within ±15 % of rate 1.0 the stretch
+  alone is used and no model state is consulted. The stretch runs per
+  sentence batch, so streaming is preserved, and its result is fitted
+  to exactly `native × factor` samples when the overrun is a pause (the
+  usual end of a sentence batch), so word times do not drift.
+- **Limits.** Calibration is per model, not per speaker id. Past the
+  0.3–2.5 speed and 0.25–4 stretch rails, a stretch within 2 % of
+  unity (skipped), or a batch that ends in speech (never trimmed to
+  make its length), the target is not reached to the sample. Word times
+  keep the usual convention (divide the reported times by `rate`).
+
+Measured on piper-en_US-amy-low from a cold sidecar: within a few
+percent of proportional across rates 0.5–4 (repeated runs −4…+3 %;
+single runs up to ±7 %), against native `+17…+21 %` at 1.5×, `+34 %` at
+2×, `+72 %` at 3×, `+122 %` at 4×, `−18 %` at 0.5×. Icefall (already
+proportional natively) stays at 0.50–0.52 at 2×.
+
+`pitch` is applied per sentence batch as a duration-preserving WSOLA
+shift (`engine::pitch_shift`: resample, then stretch back by the same
+factor) — no longer the plain resampling of earlier releases, which
+changed the duration and desynchronised boundaries.
 
 For iOS 15 and later, build the static library with
 `scripts/build-ios-sherpa.sh aarch64-apple-ios` for a device or

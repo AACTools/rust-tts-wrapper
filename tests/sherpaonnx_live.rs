@@ -1105,6 +1105,50 @@ fn pocket_synthesises_with_bundled_reference() {
     assert!(*total.lock().unwrap() > 0, "pocket produced no audio");
 }
 
+/// #235: with `rateMode: proportional` the delivered duration tracks
+/// `1/rate`. The model's native speed does not (measured on
+/// piper-en_US-amy-low: +15 % at 1.5x, +28 % at 2x, -20 % at 0.5x), so
+/// the wrapper calibrates the model's scaling fraction from the
+/// a fixed one-sentence phrase (a pair of sub-second syntheses per
+/// point) and sends the speed the model needs plus a residual
+/// pitch-preserving stretch. Calibration points persist in a sidecar;
+/// the first requests after a cold cache take a little longer.
+#[test]
+#[ignore]
+fn sherpa_proportional_rate_tracks_the_request() {
+    let id = model_id("SHERPA_VITS_MODEL", "piper-en_US-amy-low");
+    skip_if_missing!(id);
+    let engine = create_engine(
+        "sherpaonnx",
+        &format!(r#"{{"modelId":"{id}","rateMode":"proportional"}}"#),
+    )
+    .expect("sherpaonnx engine");
+    let text = "The quick brown fox jumps over the lazy dog.";
+    let measure = |rate: f32| -> usize {
+        engine
+            .synth_to_wav(text, None, rate, 1.0, 1.0)
+            .expect("synthesis")
+            .len()
+    };
+    // Seed the calibration (each of these rates leaves a point), then
+    // measure with whatever the sidecar learned.
+    for _ in 0..2 {
+        for rate in [2.0f32, 1.5, 0.5] {
+            let _ = measure(rate);
+        }
+    }
+    let base = measure(1.0) as f64;
+    for rate in [0.5f32, 1.5, 2.0] {
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = measure(rate) as f64 / base;
+        let want = 1.0 / f64::from(rate);
+        assert!(
+            (ratio / want - 1.0).abs() < 0.15,
+            "rate {rate}: duration ratio {ratio:.3}, want {want:.3}"
+        );
+    }
+}
+
 /// #239: a pocket clone keeps ONE voice across calls. sherpa's pocket
 /// implementation seeds its sampling noise from the `seed` generation
 /// extra, defaulting to -1 (re-rolled per call), so the same reference

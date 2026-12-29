@@ -10,11 +10,16 @@ use crate::types::{
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Shared cancellation flag — set by `stop()`, read by the progress callback.
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Advanced by every `stop()` (same process-wide scope as the flag
+/// above): a request is cancelled when this moves after it started, so
+/// a queued later request cannot clear the flag out from under the
+/// running one (#235 review).
+static CANCEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// #139: in-process cpal playback for the local-play path
 /// (Linux/macOS, `speaker` feature) — mirrors WASAPI's contract.
@@ -86,12 +91,12 @@ fn speech_end_sample(samples: &[f32], sample_rate: u32) -> u64 {
 }
 
 /// Map a position counted in a batch's own samples onto the samples handed
-/// over after volume and pitch were applied. Pitch is a duration-preserving
-/// shift, so the counts currently match and this is the identity; the
-/// mapping is kept so a future output-length-changing step cannot
-/// desynchronise word positions from audio. Consecutive positions map to
-/// consecutive delivered ranges, so cutting a batch at such positions
-/// hands every delivered sample over exactly once, in order.
+/// over after volume, pitch and (in proportional rate mode) the residual
+/// stretch were applied. Pitch preserves duration, so the mapping is the
+/// identity unless a stretch is active; a step that changes the length
+/// therefore cannot desynchronise word positions from audio. Consecutive
+/// positions map to consecutive delivered ranges, so cutting a batch at
+/// such positions hands every delivered sample over exactly once, in order.
 fn delivered_sample(position: u64, batch_samples: u64, out_samples: u64) -> usize {
     (position * out_samples / batch_samples) as usize
 }
@@ -162,6 +167,17 @@ pub struct SherpaOnnxEngine {
     /// zero-shot voice-cloning models (zipvoice, pocket). When absent the
     /// first bundled `test_wavs/*.wav` is used.
     reference_audio: Option<PathBuf>,
+    /// `rateMode` credential (#235): when `proportional`, the total
+    /// duration tracks `1/rate` (see [`proportional_plan`]) using a
+    /// per-model calibration; the default keeps the model's native
+    /// `speed`, whose duration response varies by model.
+    proportional_rate: bool,
+    /// The model's measured duration-vs-speed calibration (lazily
+    /// loaded from the sidecar; guarded because `speak` is `&self`).
+    rate_scaling: Mutex<Option<ScalingModel>>,
+    /// Which calibration speeds this engine already measured, and how
+    /// often (bounded retries, #235).
+    calibration_attempts: Mutex<CalibrationAttempts>,
     /// Sampling seed for the zero-shot pocket clones (#239): sherpa's
     /// pocket implementation re-rolls its sampling noise on every call
     /// unless a `seed` generation extra is set, so the same reference
@@ -248,6 +264,9 @@ impl SherpaOnnxEngine {
     ///   if absent, no model is loaded and `speak` will return an error rather
     ///   than silently forcing a 305 MB download.
     /// - `numThreads`: ONNX runtime intra-op thread count (default 2).
+    /// - `rateMode`: `proportional` makes delivered duration track `1/rate`
+    ///   (#235) using a per-model calibration; the default keeps the
+    ///   model's native `speed`.
     /// - `numSteps`: Supertonic denoising steps, 5–12 (default 8). Out-of-range
     ///   values fall back to 8. Ignored by non-Supertonic models.
     /// - `referenceAudio`: path to a 16-bit PCM wav used as the cloning
@@ -276,6 +295,7 @@ impl SherpaOnnxEngine {
         // #239: fixed by default so a pocket clone keeps one voice across
         // calls; `seed: -1` restores upstream's per-call sampling.
         let mut seed = 42;
+        let mut proportional_rate = false;
 
         if !credentials_json.is_empty() {
             // Numeric values are coerced to strings so callers can write
@@ -330,6 +350,9 @@ impl SherpaOnnxEngine {
                 if let Some(s) = creds.get("seed").and_then(|s| s.parse::<i32>().ok()) {
                     seed = s;
                 }
+                if let Some(m) = creds.get("rateMode") {
+                    proportional_rate = m.eq_ignore_ascii_case("proportional");
+                }
                 if let Some(v) = creds.get("lexiconCompat") {
                     // accept "true"/"1" (JSON true stringifies to "true")
                     lexicon_compat = v.eq_ignore_ascii_case("true") || v == "1";
@@ -355,6 +378,9 @@ impl SherpaOnnxEngine {
             reference_text,
             lexicon_compat,
             lexicon_cache,
+            proportional_rate,
+            rate_scaling: Mutex::new(None),
+            calibration_attempts: Mutex::new(CalibrationAttempts::default()),
             seed,
             compat_log_once: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "sherpa-g2p")]
@@ -656,9 +682,621 @@ fn ensure_sentence_terminator(text: &str) -> String {
     }
 }
 
+/// One measured point of a model's duration-vs-speed response: the
+/// duration of the calibration phrase at native `speed` relative to
+/// its duration at speed 1.0.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ScalingPoint {
+    speed: f32,
+    ratio: f32,
+}
+
+/// A model's calibration, persisted next to the wrapper's other caches
+/// so a server-style host does not re-measure on every start.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct ScalingModel {
+    model_id: String,
+    model_dir: String,
+    points: Vec<ScalingPoint>,
+}
+
+/// Whether a request is cancelled. A request that snapshotted the
+/// cancellation generation is judged by that alone: cancelled exactly
+/// when a `stop()` landed after it started. (The process-wide flag is
+/// stale state that a *later* request clears — judging a fresh request
+/// by it would silence everything after one stop, which a real run
+/// reproduced; and a queued later request clearing it must not un-stop
+/// a running one, hence the generation.) Calls without a generation
+/// (legacy helpers) still read the flag. Pure for testing.
+#[must_use]
+fn is_cancelled(flag: bool, current_generation: u64, request_generation: Option<u64>) -> bool {
+    request_generation.map_or(flag, |g| current_generation != g)
+}
+
+/// [`is_cancelled`] against the live flags.
+#[must_use]
+fn request_cancelled(request_generation: Option<u64>) -> bool {
+    is_cancelled(
+        CANCEL_REQUESTED.load(Ordering::SeqCst),
+        CANCEL_GENERATION.load(Ordering::SeqCst),
+        request_generation,
+    )
+}
+
+/// How one request reaches the requested duration (#235).
+#[derive(Debug, Clone, Copy)]
+enum RatePlan {
+    /// The model's native `speed = rate` (the historical behaviour).
+    Native,
+    /// `speed` into the model plus a pitch-preserving stretch factor
+    /// (< 1 shortens) on what it returns.
+    Proportional { speed: f32, stretch: f32 },
+}
+
+/// A calibration attempt's identity: which speeds this engine has
+/// already measured, and whether the phrase could be measured at all.
+/// Bounded retries live here — a model that cannot be calibrated (no
+/// front-end for the phrase, silence, …) must not pay for a hidden
+/// synthesis on every request.
+#[derive(Debug, Default)]
+struct CalibrationAttempts {
+    counts: Vec<(f32, u32)>,
+}
+
+impl CalibrationAttempts {
+    const LIMIT: u32 = 2;
+
+    fn exhausted(&self, speed: f32) -> bool {
+        self.counts
+            .iter()
+            .find(|(s, _)| (f64::from(*s) / f64::from(speed)).ln().abs() < 1e-3)
+            .is_some_and(|(_, n)| *n >= Self::LIMIT)
+    }
+
+    fn record(&mut self, speed: f32) {
+        match self
+            .counts
+            .iter_mut()
+            .find(|(s, _)| (f64::from(*s) / f64::from(speed)).ln().abs() < 1e-3)
+        {
+            Some((_, n)) => *n += 1,
+            None => self.counts.push((speed, 1)),
+        }
+    }
+}
+
+/// The phrase the calibration measures — short, so a calibration point
+/// costs a fraction of a second, and *not* the request text (a
+/// full-utterance pass before the first audio would undo streaming).
+const CALIBRATION_PHRASE: &str = "The quick brown fox jumps over the lazy dog.";
+/// The first three points are measured at this spread of speeds, which
+/// brackets the usual rate range.
+const CALIBRATION_SPEEDS: [f32; 3] = [0.5, 1.5, 2.5];
+/// Both halves of a point must be at least this long (samples) and
+/// carry at least this peak level for their ratio to mean anything.
+const MIN_CALIBRATION_SAMPLES: usize = 3000;
+const MIN_CALIBRATION_PEAK: i32 = 512;
+/// A calibration whose points do not fit the model within this
+/// relative rms is not trusted (not adopted, not persisted).
+const MAX_CALIBRATION_RMS: f32 = 0.15;
+/// Least-squares strength of the prior on `a` (in units of Σx²), so a
+/// single noisy or uninformative point cannot pin it to a rail.
+const PRIOR_A: f64 = 0.7;
+const PRIOR_WEIGHT: f64 = 0.15;
+
+/// The scaling fraction `a` of `D(rate) ≈ D(1) · (a/rate + 1 − a)`:
+/// the share of an utterance's duration that follows speed; the rest
+/// is rate-invariant (measured per model: piper-amy ≈ 0.62, piper-alan
+/// ≈ 0.77, coqui ≈ 0.59, icefall/kokoro ≈ 1.0).
+///
+/// For a requested `rate`, returns the native speed the model needs
+/// (`a / (1/rate − 1 + a)`, so that its output lands on `D(1)/rate`)
+/// and the residual stretch factor `1 / (g·rate)` for what the
+/// rate-invariant part leaves over (`g = a/speed + 1 − a`, the
+/// predicted duration at the planned speed relative to `D(1)`). Both
+/// are clamped: within ±15 % of unity the stretch alone is exact and
+/// cheap, the native speed stays within 0.3–2.5 (past that it is the
+/// stretch's job, and the measured numbers stop at 2.5–3), and `a ≈ 1`
+/// — an already proportional model — gives `speed = rate`,
+/// `stretch = 1`, i.e. no change.
+#[must_use]
+fn proportional_plan(rate: f32, a: f32) -> (f32, f32) {
+    let rate = rate.clamp(0.1, 10.0);
+    let stretch_only = (rate - 1.0).abs() < 0.15;
+    let a = if a >= 0.98 { 1.0 } else { a.clamp(0.05, 0.98) };
+    let speed = if stretch_only {
+        1.0
+    } else {
+        let denominator = 1.0 / rate - (1.0 - a);
+        let needed = if denominator > 1e-3 {
+            a / denominator
+        } else {
+            // Past the rate-invariant floor (`rate >= 1/(1−a)`) the model
+            // cannot get there; the stretch does the rest.
+            f32::INFINITY
+        };
+        needed.clamp(0.3, 2.5)
+    };
+    let g = a / speed + (1.0 - a);
+    let stretch = if stretch_only {
+        1.0 / rate
+    } else {
+        (1.0 / (g * rate)).clamp(0.25, 4.0)
+    };
+    (speed, stretch)
+}
+
+/// Whether a measured point is usable: finite, in range, long enough
+/// on both halves, monotonic (faster cannot be longer), and
+/// informative (a speed within ~20 % of unity says nothing about `a`
+/// and would only add noise).
+#[must_use]
+fn usable_point(speed: f32, ratio: f32, samples: usize) -> bool {
+    speed.is_finite()
+        && ratio.is_finite()
+        && (0.2..=5.0).contains(&speed)
+        && (0.1..=10.0).contains(&ratio)
+        && samples >= MIN_CALIBRATION_SAMPLES
+        && f64::from(speed).ln().abs() >= 0.2
+        && ((speed > 1.0 && ratio <= 1.0) || (speed < 1.0 && ratio >= 1.0))
+}
+
+/// Least-squares fit of the scaling fraction over measured points
+/// (`ratio − 1 = a · (1/speed − 1)`), shrunk toward a mid-range prior
+/// so one noisy point cannot dominate, with the worst point dropped
+/// while the residual is poor. Returns `(a, relative rms)`; with no
+/// usable points it returns the prior.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+fn fit_scaling_fraction(points: &[ScalingPoint]) -> (f32, f32) {
+    // (x = 1/speed − 1, y = ratio − 1, ratio)
+    let mut valid: Vec<(f64, f64, f64)> = points
+        .iter()
+        .filter(|p| p.speed.is_finite() && p.speed > 0.0 && p.ratio.is_finite() && p.ratio > 0.0)
+        .map(|p| {
+            (
+                1.0 / f64::from(p.speed) - 1.0,
+                f64::from(p.ratio) - 1.0,
+                f64::from(p.ratio),
+            )
+        })
+        .collect();
+    let solve = |v: &[(f64, f64, f64)]| {
+        let (mut sxy, mut sxx) = (0.0f64, 0.0f64);
+        for &(x, y, _) in v {
+            sxy += x * y;
+            sxx += x * x;
+        }
+        ((sxy + PRIOR_WEIGHT * PRIOR_A) / (sxx + PRIOR_WEIGHT)).clamp(0.05, 1.0)
+    };
+    let residuals = |v: &[(f64, f64, f64)], a: f64| -> Vec<f64> {
+        v.iter()
+            .map(|&(x, _, ratio)| (a * x + 1.0) / ratio - 1.0)
+            .collect()
+    };
+    let rms_of = |v: &[(f64, f64, f64)], a: f64| -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        let r = residuals(v, a);
+        (r.iter().map(|e| e * e).sum::<f64>() / v.len() as f64).sqrt()
+    };
+    let mut a = solve(&valid);
+    let mut rms = rms_of(&valid, a);
+    // Outlier rejection: while the fit is poor and enough points
+    // remain, drop the single worst one and refit (at most three
+    // rounds).
+    let mut rounds = 0;
+    while rms > 0.08 && valid.len() > 3 && rounds < 3 {
+        let r = residuals(&valid, a);
+        let worst = r
+            .iter()
+            .enumerate()
+            .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+            .map_or(0, |(i, _)| i);
+        valid.remove(worst);
+        a = solve(&valid);
+        rms = rms_of(&valid, a);
+        rounds += 1;
+    }
+    (a as f32, rms as f32)
+}
+
+/// A calibration is only adopted when its points fit the model.
+#[must_use]
+fn calibration_is_reliable(points: &[ScalingPoint]) -> bool {
+    !points.is_empty() && fit_scaling_fraction(points).1 <= MAX_CALIBRATION_RMS
+}
+
+/// Which speeds to measure next: the standard spread while any of it
+/// is missing (and still worth a try), otherwise the planned speed
+/// when it is informative and far from every measured point
+/// (log-distance ~41 %). Empty when nothing is worth a hidden
+/// synthesis. `exhausted` rules out speeds whose retries are used up —
+/// a standard speed that never succeeds must not shadow the far-speed
+/// measurement forever.
+#[must_use]
+fn calibration_targets(
+    points: &[ScalingPoint],
+    planned: f32,
+    exhausted: impl Fn(f32) -> bool,
+) -> Vec<f32> {
+    let near = |a: f32, b: f32| (f64::from(a) / f64::from(b)).ln().abs() < 1e-3;
+    let missing: Vec<f32> = CALIBRATION_SPEEDS
+        .iter()
+        .copied()
+        .filter(|s| !points.iter().any(|p| near(p.speed, *s)) && !exhausted(*s))
+        .collect();
+    if !missing.is_empty() {
+        return missing;
+    }
+    let informative = f64::from(planned).ln().abs() >= 0.2;
+    let far = points
+        .iter()
+        .all(|p| (f64::from(p.speed) / f64::from(planned)).ln().abs() > 0.35);
+    if informative && far && !exhausted(planned) {
+        vec![planned]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The `EstimateFirer` time scale for a request: the reported times
+/// follow the long-standing contract (divide by `rate` for real time),
+/// and with a stretch in play real time is native time × `stretch`.
+#[must_use]
+fn reported_time_scale(rate: f32, stretch: f32) -> f32 {
+    let effective = if (stretch - 1.0).abs() < 0.02 {
+        1.0
+    } else {
+        stretch
+    };
+    1.0 / (rate.max(0.1) * effective)
+}
+
+/// Apply a residual stretch (factor < 1 shortens); a no-op copy within
+/// 2 % of unity, where the stretch would not be audible but would cost
+/// a pass over the audio. The result is fitted to exactly
+/// `native × factor` samples (the WSOLA output can run one frame over
+/// or under; the remainder is a 3 ms fade-to-zero or silence) so word
+/// times stay exact across many batches — unless the deviation is
+/// larger than two frames, which means the input was too short to
+/// stretch and is then passed through untouched.
+fn apply_stretch(samples: Vec<f32>, factor: f32, sample_rate: u32) -> Vec<f32> {
+    if !factor.is_finite() || (factor - 1.0).abs() < 0.02 {
+        return samples;
+    }
+    let mut out = crate::engine::time_stretch(&samples, 1.0 / f64::from(factor), sample_rate);
+    #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
+    let target = (samples.len() as f64 * f64::from(factor)).round() as usize;
+    let tolerance = 2 * ((sample_rate / 50).clamp(256, 2048) as usize);
+    if out.len() > target && out.len() - target <= tolerance {
+        // Only trim when what would be cut is a pause: cutting two
+        // frames of real speech would clip the last consonant.
+        let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let excess_peak = out[target..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        if excess_peak > 0.05 * peak {
+            return out;
+        }
+        out.truncate(target);
+        // Never more than a third of what is kept, so a short buffer keeps its body.
+        let fade = ((sample_rate as usize * 3) / 1000).clamp(1, (target / 3).max(1));
+        #[allow(clippy::cast_precision_loss)]
+        let fade_f = fade as f32;
+        let tail = out.len().saturating_sub(fade);
+        for (i, v) in out[tail..].iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let ramp = 1.0 - (i + 1) as f32 / fade_f;
+            *v *= ramp;
+        }
+    } else if out.len() < target && target - out.len() <= tolerance {
+        out.resize(target, 0.0);
+    }
+    out
+}
+
+/// Sidecar path for a model's calibration: under the wrapper's cache
+/// root (`~/.rust-tts-wrapper/sherpa-rate-scaling/<model>.json`).
+fn scaling_sidecar_path(model_id: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let safe: String = model_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Some(
+        PathBuf::from(home)
+            .join(".rust-tts-wrapper")
+            .join("sherpa-rate-scaling")
+            .join(format!("{safe}.json")),
+    )
+}
+
 impl SherpaOnnxEngine {
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    /// Plan how this request reaches its rate (#235). Native unless
+    /// `rateMode: proportional` and `rate` differs from 1.0. In
+    /// proportional mode the model's scaling fraction is calibrated
+    /// with a fixed short phrase — a pair of sub-second syntheses per
+    /// point, the standard three points once per model (or after a
+    /// cache miss) and later only for an informative speed far from
+    /// every measured one — and the request is sent at the speed the
+    /// model needs plus a residual stretch. Nothing here touches the
+    /// request text, so first audio is not delayed by the utterance's
+    /// length.
+    ///
+    /// `generation` is the request's cancellation generation: a
+    /// `stop()` during the hidden passes aborts them (no point is
+    /// recorded from a stopped pass) and nothing more is measured.
+    /// Retries are bounded per engine (`CalibrationAttempts`), and a
+    /// calibration whose points do not fit is neither adopted nor
+    /// persisted.
+    fn plan_rate(&self, voice: Option<&str>, rate: f32, generation: u64) -> RatePlan {
+        if !self.proportional_rate || !rate.is_finite() || (rate - 1.0).abs() < 1e-3 {
+            return RatePlan::Native;
+        }
+        // Within ±15 % of unity the stretch alone is exact; no model
+        // state is consulted.
+        if (rate - 1.0).abs() < 0.15 {
+            let (speed, stretch) = proportional_plan(rate, 1.0);
+            return RatePlan::Proportional { speed, stretch };
+        }
+        let cancelled = || request_cancelled(Some(generation));
+        if cancelled() {
+            return RatePlan::Native;
+        }
+        let mut guard = self
+            .rate_scaling
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = self.load_scaling_model();
+        }
+        let model = guard.get_or_insert_with(|| ScalingModel {
+            model_id: self.loaded_model_id.clone(),
+            model_dir: self.model_dir.to_string_lossy().into_owned(),
+            points: Vec::new(),
+        });
+        let planned = proportional_plan(rate, fit_scaling_fraction(&model.points).0).0;
+        let mut attempts = self
+            .calibration_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let targets =
+            calibration_targets(&model.points, planned, |speed| attempts.exhausted(speed));
+        let mut added = 0usize;
+        if !targets.is_empty() {
+            for &speed in &targets {
+                if cancelled() {
+                    break;
+                }
+                if attempts.exhausted(speed) {
+                    continue;
+                }
+                match self.measure_scaling_point(voice, speed, generation) {
+                    Some(point) => {
+                        // A completed measurement — count it.
+                        attempts.record(speed);
+                        model.points.push(point);
+                        added += 1;
+                        if model.points.len() > 16 {
+                            model.points.remove(0);
+                        }
+                    }
+                    None => {
+                        // Counted only when this was a *failed*
+                        // measurement: an interrupted one (the user
+                        // stopped the request) must not use up the
+                        // budget, or routine interruptions would leave a
+                        // model permanently uncalibrated.
+                        if !cancelled() {
+                            attempts.record(speed);
+                        }
+                    }
+                }
+            }
+            drop(attempts);
+            if added > 0 {
+                if calibration_is_reliable(&model.points) {
+                    let snapshot = model.clone();
+                    drop(guard);
+                    self.save_scaling_model(&snapshot);
+                    guard = self
+                        .rate_scaling
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                } else {
+                    // The new points do not fit: keep what was reliable
+                    // before (if anything) and drop only the new ones.
+                    let keep = model.points.len().saturating_sub(added);
+                    model.points.truncate(keep);
+                }
+            }
+        }
+        let calibrated = guard
+            .as_ref()
+            .filter(|m| calibration_is_reliable(&m.points))
+            .map(|m| fit_scaling_fraction(&m.points).0);
+        let (speed, stretch) = match calibrated {
+            Some(a) => proportional_plan(rate, a),
+            // No usable calibration: the stretch alone. It needs no
+            // knowledge of the model and lands exactly on the target,
+            // which beats assuming a fraction (a guess can be worse than
+            // the model's native behaviour).
+            None => (1.0, (1.0 / rate).clamp(0.25, 4.0)),
+        };
+        RatePlan::Proportional { speed, stretch }
+    }
+
+    /// Measure one calibration point: the calibration phrase at
+    /// `speed` relative to the phrase at speed 1.0. `None` unless both
+    /// halves ran to completion for this request, carried signal, and
+    /// produce a usable point.
+    fn measure_scaling_point(
+        &self,
+        voice: Option<&str>,
+        speed: f32,
+        generation: u64,
+    ) -> Option<ScalingPoint> {
+        let measure = |rate: f32| -> Option<(usize, i32)> {
+            let samples = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicI32::new(0));
+            let (s, p) = (Arc::clone(&samples), Arc::clone(&peak));
+            let result = self.synthesize_with(
+                CALIBRATION_PHRASE,
+                voice,
+                rate,
+                1.0,
+                1.0,
+                Some(&mut |chunk: &[u8]| {
+                    s.fetch_add(chunk.len() / 2, Ordering::Relaxed);
+                    for sample in chunk.as_chunks::<2>().0 {
+                        let v = i32::from(i16::from_le_bytes(*sample)).abs();
+                        p.fetch_max(v, Ordering::Relaxed);
+                    }
+                }),
+                None,
+                &RatePlan::Native,
+                Some(generation),
+                false,
+            );
+            let n = samples.load(Ordering::Relaxed);
+            let level = peak.load(Ordering::Relaxed);
+            (result.is_ok()
+                && !request_cancelled(Some(generation))
+                && n >= MIN_CALIBRATION_SAMPLES
+                && level >= MIN_CALIBRATION_PEAK)
+                .then_some((n, level))
+        };
+        let (n1, _) = measure(1.0)?;
+        let (ns, _) = measure(speed)?;
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = ns as f32 / n1 as f32;
+        usable_point(speed, ratio, n1.min(ns)).then_some(ScalingPoint { speed, ratio })
+    }
+
+    /// Persist the calibration under a cross-process lock (merge with
+    /// whatever another process wrote meanwhile, then replace through
+    /// a process- and write-unique temp file). Best effort: a busy or
+    /// unwritable cache leaves the in-memory calibration working.
+    fn save_scaling_model(&self, model: &ScalingModel) {
+        let Some(path) = scaling_sidecar_path(&self.loaded_model_id) else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let lock_path = path.with_extension("lock");
+        let mut lock = None;
+        for _ in 0..25 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(f) => {
+                    lock = Some(f);
+                    break;
+                }
+                // Held by a live writer: wait a little. Anything else
+                // (read-only cache, no directory) is not worth retrying.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        }
+        if lock.is_none() {
+            return;
+        }
+        let mut merged = self.load_scaling_model().unwrap_or_default();
+        merged.model_id.clone_from(&self.loaded_model_id);
+        merged.model_dir.clone_from(&model.model_dir);
+        for p in &model.points {
+            let known = merged.points.iter().any(|q| {
+                (f64::from(q.speed) / f64::from(p.speed)).ln().abs() < 1e-3
+                    && (f64::from(q.ratio) / f64::from(p.ratio) - 1.0).abs() < 1e-3
+            });
+            if !known {
+                merged.points.push(*p);
+            }
+        }
+        if merged.points.len() > 16 {
+            let excess = merged.points.len() - 16;
+            merged.points.drain(..excess);
+        }
+        if calibration_is_reliable(&merged.points) {
+            if let Ok(json) = serde_json::to_string(&merged) {
+                static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+                let tmp = path.with_extension(format!(
+                    "{}.{}.tmp",
+                    std::process::id(),
+                    TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        }
+        drop(lock);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    /// Read the persisted calibration, when it belongs to this model
+    /// and model directory, every point validates, and the points fit.
+    fn load_scaling_model(&self) -> Option<ScalingModel> {
+        let path = scaling_sidecar_path(&self.loaded_model_id)?;
+        let json = std::fs::read_to_string(path).ok()?;
+        let model: ScalingModel = serde_json::from_str(&json).ok()?;
+        (model.model_id == self.loaded_model_id
+            && model.model_dir == self.model_dir.to_string_lossy()
+            && model
+                .points
+                .iter()
+                .all(|p| usable_point(p.speed, p.ratio, MIN_CALIBRATION_SAMPLES))
+            && calibration_is_reliable(&model.points))
+        .then_some(model)
+    }
+
+    /// Synthesize with the rate plan for `(text, voice, rate)`.
+    #[allow(clippy::too_many_arguments)]
     fn synthesize(
+        &self,
+        text: &str,
+        voice: Option<&str>,
+        rate: f32,
+        pitch: f32,
+        volume: f32,
+        on_audio: Option<OnAudioCallback>,
+        on_boundary: Option<OnBoundaryCallback>,
+    ) -> TtsResult<u32> {
+        // A request is cancelled by any `stop()` that lands after this
+        // snapshot (the generation moves in `stop()`), whatever else
+        // does with the process-wide flag — so a queued later request
+        // can no longer un-stop this one, and a stop during the hidden
+        // calibration passes ends the request without speaking.
+        let generation = CANCEL_GENERATION.load(Ordering::SeqCst);
+        let plan = self.plan_rate(voice, rate, generation);
+        self.synthesize_with(
+            text,
+            voice,
+            rate,
+            pitch,
+            volume,
+            on_audio,
+            on_boundary,
+            &plan,
+            Some(generation),
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn synthesize_with(
         &self,
         text: &str,
         voice: Option<&str>,
@@ -667,7 +1305,16 @@ impl SherpaOnnxEngine {
         volume: f32,
         mut on_audio: Option<OnAudioCallback>,
         mut on_boundary: Option<OnBoundaryCallback>,
+        plan: &RatePlan,
+        request_generation: Option<u64>,
+        reset_cancel: bool,
     ) -> TtsResult<u32> {
+        // #235: the model's native speed and the residual stretch from
+        // the rate plan (`speed` into sherpa everywhere rate did).
+        let (native_speed, stretch_factor) = match plan {
+            RatePlan::Native => (rate.max(0.1), 1.0),
+            RatePlan::Proportional { speed, stretch } => (*speed, *stretch),
+        };
         if self.loaded_model_id.is_empty() {
             return Err(TtsError(
                 "No SherpaOnnx modelId configured. Pass modelId in credentials JSON. \
@@ -1060,6 +1707,23 @@ impl SherpaOnnxEngine {
             *tts_guard = Some(tts);
         }
         let tts = tts_guard.as_ref().expect("tts was just initialised");
+        // Cancellation policy, under the synthesis lock:
+        // - a stop that landed after this request started (its
+        //   generation moved) ends it without speaking — a queued later
+        //   request cannot un-stop it by clearing the flag;
+        // - a main pass clears the process-wide flag left by an earlier
+        //   request, as it always did; hidden calibration passes never
+        //   clear it.
+        // (The in-process players and the fallback player read that flag
+        // alone, so playback through another engine's reset is the same
+        // cross-engine race it always was.)
+        if request_cancelled(request_generation) {
+            return Ok(u32::try_from(tts.sample_rate()).unwrap_or(0));
+        }
+        if reset_cancel {
+            CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+        }
+        let cancelled = move || request_cancelled(request_generation);
 
         let sid = voice.and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         // Supertonic needs both a speaker id and a language; the language is
@@ -1081,7 +1745,7 @@ impl SherpaOnnxEngine {
             extra.insert("lang".to_string(), serde_json::Value::String(lang));
             sherpa_onnx::GenerationConfig {
                 sid,
-                speed: rate.max(0.1),
+                speed: native_speed,
                 num_steps: self.num_steps,
                 extra: Some(extra),
                 ..Default::default()
@@ -1112,7 +1776,7 @@ impl SherpaOnnxEngine {
                 extra
             });
             sherpa_onnx::GenerationConfig {
-                speed: rate.max(0.1),
+                speed: native_speed,
                 num_steps,
                 reference_audio: Some(ref_samples),
                 reference_sample_rate: ref_rate,
@@ -1123,7 +1787,7 @@ impl SherpaOnnxEngine {
         } else {
             sherpa_onnx::GenerationConfig {
                 sid,
-                speed: rate.max(0.1),
+                speed: native_speed,
                 // #82: pre-phonemized input replaces the text path when
                 // the front-end produced sentences (mutually exclusive
                 // with `text` at the sherpa level); moved in — tts_text
@@ -1136,9 +1800,6 @@ impl SherpaOnnxEngine {
         let volume_factor = volume.clamp(0.0, 4.0);
         let pitch_factor = pitch.clamp(0.25, 4.0);
         let wants_callback = on_audio.is_some();
-
-        // Reset cancellation flag before synthesis.
-        CANCEL_REQUESTED.store(false, Ordering::SeqCst);
 
         // Streaming delivery: sherpa-onnx's generate callback fires after
         // each sentence batch (max_num_sentences=1 above) with the batch's
@@ -1181,7 +1842,10 @@ impl SherpaOnnxEngine {
         // thread-locals for the duration of the call (the same technique as
         // VISEME_CB above) and cleared afterwards.
         #[allow(clippy::cast_precision_loss)]
-        let time_scale = 1.0 / rate.max(0.1);
+        // #235: with a stretch in play real time is native time ×
+        // stretch, so the reported (divide-by-rate) times must account
+        // for it too.
+        let time_scale = reported_time_scale(rate, stretch_factor);
         let sample_rate_out = model_info.sample_rate.max(1);
 
         if wants_callback {
@@ -1229,7 +1893,7 @@ impl SherpaOnnxEngine {
             let delivered = Arc::new(AtomicBool::new(false));
             let delivered_for_cb = Arc::clone(&delivered);
             let deliver_batch = move |batch: &[f32], progress: f32| -> bool {
-                if CANCEL_REQUESTED.load(Ordering::SeqCst) {
+                if cancelled() {
                     return false;
                 }
                 if batch.is_empty() {
@@ -1237,6 +1901,7 @@ impl SherpaOnnxEngine {
                 }
                 let processed =
                     apply_volume_and_pitch(batch, volume_factor, pitch_factor, sample_rate_out);
+                let processed = apply_stretch(processed, stretch_factor, sample_rate_out);
                 let pcm = samples_to_le_bytes(&processed);
                 // Word positions are counted in the batch's own samples;
                 // `delivered_sample` maps them onto the delivered length
@@ -1303,7 +1968,7 @@ impl SherpaOnnxEngine {
                 if !stepped {
                     hand_over(0, batch_samples);
                 }
-                !CANCEL_REQUESTED.load(Ordering::SeqCst)
+                !cancelled()
             };
             let result =
                 tts.generate_with_config(tts_text, &gen_config, Some(deliver_batch.clone()));
@@ -1345,17 +2010,17 @@ impl SherpaOnnxEngine {
                 .generate_with_config(
                     tts_text,
                     &gen_config,
-                    Some(|_s: &[f32], _p: f32| -> bool {
-                        !CANCEL_REQUESTED.load(Ordering::SeqCst)
-                    }),
+                    Some(move |_s: &[f32], _p: f32| -> bool { !cancelled() }),
                 )
                 .ok_or_else(|| TtsError("SherpaOnnx synthesis returned no audio".into()))?;
+            let sample_rate_out = audio.sample_rate().unsigned_abs();
             let processed = apply_volume_and_pitch(
                 audio.samples(),
                 volume_factor,
                 pitch_factor,
-                audio.sample_rate().unsigned_abs(),
+                sample_rate_out,
             );
+            let processed = apply_stretch(processed, stretch_factor, sample_rate_out);
             // #120: in-process playback first — no subprocess, no
             // temp file, no console flash in GUI apps
             #[cfg(windows)]
@@ -1364,7 +2029,7 @@ impl SherpaOnnxEngine {
                 // would replay the full utterance the user just
                 // stopped (review: the stop() regression — only a
                 // genuine WASAPI unavailability takes the fallback)
-                || CANCEL_REQUESTED.load(Ordering::SeqCst);
+                || cancelled();
             // #139: Linux under the `speaker` feature plays in-process
             // via cpal (persistent stream, resampled to the device,
             // stop()-interruptible); the same
@@ -1373,8 +2038,8 @@ impl SherpaOnnxEngine {
             // + AVAudioPlayer is the supported Apple route
             // (Dasher-Apple review: route changes/interruptions).
             #[cfg(all(target_os = "linux", feature = "speaker"))]
-            let played_in_process = play_pcm_cpal(&processed, audio.sample_rate() as u32)
-                || CANCEL_REQUESTED.load(Ordering::SeqCst);
+            let played_in_process =
+                play_pcm_cpal(&processed, audio.sample_rate() as u32) || cancelled();
             #[cfg(not(any(target_os = "windows", all(target_os = "linux", feature = "speaker"))))]
             // iOS/Android compile no fallback consumer — the binding
             // is read only on linux/macos/windows
@@ -1493,6 +2158,10 @@ impl TtsEngine for SherpaOnnxEngine {
         // in-process cpal callback read it too, so playback stops as
         // well (#139 — stop() used to be a no-op against aplay/afplay).
         CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+        // Every request in flight (generation already captured) sees
+        // the move and stops, even if a later request clears the
+        // process-wide flag before that request's own synthesis.
+        CANCEL_GENERATION.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -3930,6 +4599,301 @@ mod tests {
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"10"}"#).num_steps, 10);
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"5"}"#).num_steps, 5);
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"12"}"#).num_steps, 12);
+    }
+
+    /// #235: proportional rate is opt-in (`rateMode: proportional`).
+    #[test]
+    fn test_engine_rate_mode_flag() {
+        assert!(!SherpaOnnxEngine::new("{}").proportional_rate);
+        assert!(!SherpaOnnxEngine::new(r#"{"rateMode":"native"}"#).proportional_rate);
+        assert!(SherpaOnnxEngine::new(r#"{"rateMode":"proportional"}"#).proportional_rate);
+        assert!(SherpaOnnxEngine::new(r#"{"rateMode":"Proportional"}"#).proportional_rate);
+    }
+
+    /// #235: with the fitted fraction `a` the plan sends the speed the
+    /// model needs and stretches only what its rate-invariant share
+    /// leaves over, so the delivered duration lands on `D(1)/rate`.
+    #[test]
+    fn proportional_plan_targets_one_over_rate() {
+        // Model predicts D(s)/D(1) = a/s + 1 - a at the planned speed;
+        // with the planned stretch the delivered ratio is 1/rate.
+        for (rate, a) in [
+            (0.5f32, 0.62),
+            (0.75, 0.62),
+            (1.5, 0.62),
+            (2.0, 0.62),
+            (2.5, 0.62),
+            (3.0, 0.62),
+            (1.5, 0.9),
+        ] {
+            let (speed, stretch) = proportional_plan(rate, a);
+            assert!((0.3..=2.5).contains(&speed), "speed {speed}");
+            let g = a / speed + (1.0 - a);
+            assert!(
+                (g * stretch * rate - 1.0).abs() < 1e-3,
+                "rate {rate} a {a}: g {g} stretch {stretch}"
+            );
+        }
+        // Already proportional: no change at all.
+        assert_eq!(proportional_plan(2.0, 1.0), (2.0, 1.0));
+        let (speed, stretch) = proportional_plan(0.5, 0.99);
+        assert!((speed - 0.5).abs() < 0.01 && (stretch - 1.0).abs() < 1e-3);
+        // Within 15 % of unity: the stretch alone, speed untouched.
+        assert_eq!(proportional_plan(1.0, 0.62), (1.0, 1.0));
+        assert_eq!(proportional_plan(1.1, 0.62), (1.0, 1.0 / 1.1));
+        // The speed is capped (past 2.5 the stretch does the work).
+        assert_eq!(proportional_plan(4.0, 0.62).0, 2.5);
+    }
+
+    /// #235: the fit over piper-amy's measured ratios recovers the
+    /// scaling fraction (≈0.62) with a small residual.
+    #[test]
+    fn fit_scaling_fraction_recovers_the_model_fraction() {
+        let base = 106_028.0f32;
+        let points: Vec<ScalingPoint> = [
+            (0.33f32, 236_756.0f32),
+            (0.5, 172_463.0),
+            (0.75, 126_062.0),
+            (1.5, 81_110.0),
+            (2.0, 69_164.0),
+            (3.0, 59_948.0),
+        ]
+        .into_iter()
+        .map(|(speed, bytes)| ScalingPoint {
+            speed,
+            ratio: bytes / base,
+        })
+        .collect();
+        let (a, rms) = fit_scaling_fraction(&points);
+        assert!((a - 0.62).abs() < 0.05, "a {a}");
+        assert!(rms < 0.05, "rms {rms}");
+        // A proportional model fits to the rail.
+        let proportional: Vec<ScalingPoint> = [0.5f32, 2.0, 3.0]
+            .into_iter()
+            .map(|speed| ScalingPoint {
+                speed,
+                ratio: 1.0 / speed,
+            })
+            .collect();
+        let (a, rms) = fit_scaling_fraction(&proportional);
+        // The prior pulls the fit a hair below 1.0 (it is shrunk toward
+        // 0.7); the plan still lands on the target through the stretch.
+        assert!((1.0 - a).abs() < 0.05 && rms < 0.06, "a {a} rms {rms}");
+        let (speed, stretch) = proportional_plan(2.0, a);
+        let g = a / speed + (1.0 - a);
+        assert!((g * stretch * 2.0 - 1.0).abs() < 1e-3);
+        // No points, or one uninformative point near unity: the prior.
+        assert_eq!(fit_scaling_fraction(&[]), (0.7, 0.0));
+        let (a, _) = fit_scaling_fraction(&[ScalingPoint {
+            speed: 1.07,
+            ratio: 0.98,
+        }]);
+        assert!(
+            (a - 0.7).abs() < 0.05,
+            "a near-unity point moves nothing: {a}"
+        );
+        // One inconsistent point among good ones is dropped.
+        let mut with_outlier = proportional.clone();
+        with_outlier.push(ScalingPoint {
+            speed: 0.75,
+            ratio: 0.99,
+        });
+        let (a, rms) = fit_scaling_fraction(&with_outlier);
+        assert!((1.0 - a).abs() < 0.05 && rms < 0.06, "a {a} rms {rms}");
+        // Invalid points are ignored rather than poisoning the fit.
+        let (a, _) = fit_scaling_fraction(&[
+            ScalingPoint {
+                speed: f32::NAN,
+                ratio: 3.0,
+            },
+            ScalingPoint {
+                speed: 0.0,
+                ratio: 3.0,
+            },
+            ScalingPoint {
+                speed: 2.0,
+                ratio: 0.68,
+            },
+        ]);
+        assert!((a - 0.63).abs() < 0.06, "a {a}");
+    }
+
+    #[test]
+    fn usable_point_rejects_short_noisy_and_out_of_range_points() {
+        assert!(usable_point(2.0, 0.68, 30_000));
+        assert!(
+            !usable_point(1.07, 1.3, 30_000),
+            "near unity: uninformative"
+        );
+        assert!(!usable_point(1.5, 1.2, 30_000), "faster cannot be longer");
+        assert!(!usable_point(0.5, 0.8, 30_000), "slower cannot be shorter");
+        assert!(!usable_point(2.0, 0.68, 500), "too short");
+        assert!(!usable_point(0.0, 1.9, 30_000));
+        assert!(!usable_point(2.0, f32::NAN, 30_000));
+        assert!(!usable_point(9.0, 5.0, 30_000), "speed out of range");
+        assert!(!usable_point(2.0, 50.0, 30_000), "ratio out of range");
+    }
+
+    /// #235: reported times keep the divide-by-rate contract under a
+    /// stretch (a stretch of 0.5 means real time is half the native).
+    #[test]
+    fn reported_time_scale_accounts_for_the_stretch() {
+        assert_eq!(reported_time_scale(2.0, 1.0), 0.5);
+        assert_eq!(
+            reported_time_scale(2.0, 1.01),
+            0.5,
+            "a skipped stretch is unity"
+        );
+        assert!((reported_time_scale(2.0, 0.5) - 1.0).abs() < 1e-6);
+        assert!((reported_time_scale(0.5, 2.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn apply_stretch_halves_and_doubles_and_skips_unity() {
+        let sr = 22_050u32;
+        let n = sr as usize;
+        let mut samples: Vec<f32> = (0..n)
+            .map(|i| {
+                let phase = 2.0 * std::f32::consts::PI * 200.0 * i as f32 / sr as f32;
+                phase.sin()
+            })
+            .collect();
+        // Half a second of speech, half a second of pause — a sentence
+        // batch's usual shape.
+        samples.extend_from_slice(&vec![0.0f32; n]);
+        let input_len = samples.len();
+        assert_eq!(apply_stretch(samples.clone(), 1.0, sr), samples);
+        assert_eq!(apply_stretch(samples.clone(), 1.01, sr), samples);
+        // The overrun is the stretch's final frame over the pause, so
+        // the result is fitted to exactly native × factor (reported
+        // times cannot drift across batches).
+        let short = apply_stretch(samples.clone(), 0.5, sr);
+        assert_eq!(short.len(), input_len / 2);
+        let long = apply_stretch(samples, 2.0, sr);
+        assert_eq!(long.len(), input_len * 2);
+        // A signal that ends in speech is never cut to make the length:
+        // a blip shorter than the stretch's floor comes back unstretched
+        // and stays whole...
+        let loud = vec![0.25f32; 100];
+        assert_eq!(apply_stretch(loud.clone(), 0.5, sr), loud);
+        // ...while one that ends in silence is trimmed to the target.
+        let mut blip = vec![0.25f32; 50];
+        blip.extend_from_slice(&[0.0f32; 50]);
+        let fitted = apply_stretch(blip, 0.5, sr);
+        assert_eq!(fitted.len(), 50);
+        assert!(
+            fitted[..30].iter().all(|v| (*v - 0.25).abs() < 1e-6),
+            "the signal part is kept: {fitted:?}"
+        );
+    }
+
+    #[test]
+    fn a_generation_move_cancels_even_with_the_flag_cleared() {
+        assert!(
+            is_cancelled(false, 4, Some(3)),
+            "a stop after the request started: cancelled with the flag cleared"
+        );
+        assert!(
+            !is_cancelled(true, 4, Some(4)),
+            "a request started after the stop is not silenced by its stale flag"
+        );
+        assert!(
+            is_cancelled(true, 4, None),
+            "legacy helpers: the flag alone"
+        );
+    }
+
+    /// Loop review: three points that disagree are not a calibration,
+    /// however plausible each looks alone.
+    #[test]
+    fn a_bad_cold_calibration_is_not_adopted() {
+        let points = [
+            ScalingPoint {
+                speed: 0.5,
+                ratio: 3.0,
+            },
+            ScalingPoint {
+                speed: 1.5,
+                ratio: 0.7933,
+            },
+            ScalingPoint {
+                speed: 2.5,
+                ratio: 0.628,
+            },
+        ];
+        assert!(points
+            .iter()
+            .all(|p| usable_point(p.speed, p.ratio, 30_000)));
+        assert!(!calibration_is_reliable(&points));
+        // Silence everywhere reads as "no change with speed" and fit
+        // nicely — it is caught by the signal check instead (peak
+        // below MIN_CALIBRATION_PEAK never becomes a point).
+        let good = [
+            ScalingPoint {
+                speed: 0.5,
+                ratio: 1.618,
+            },
+            ScalingPoint {
+                speed: 1.5,
+                ratio: 0.812,
+            },
+            ScalingPoint {
+                speed: 2.5,
+                ratio: 0.613,
+            },
+        ];
+        assert!(calibration_is_reliable(&good));
+        assert!(!calibration_is_reliable(&[]));
+    }
+
+    #[test]
+    fn calibration_targets_cover_missing_then_far_and_skip_uninformative() {
+        let p = |speed, ratio| ScalingPoint { speed, ratio };
+        let none = |_: f32| false;
+        assert_eq!(
+            calibration_targets(&[], 2.0, none),
+            vec![0.5, 1.5, 2.5],
+            "cold: the standard spread"
+        );
+        let full = [p(0.5, 1.6), p(1.5, 0.8), p(2.5, 0.62)];
+        assert_eq!(
+            calibration_targets(&full, 0.33, none),
+            vec![0.33],
+            "an informative speed far from every point"
+        );
+        assert!(
+            calibration_targets(&full, 1.1, none).is_empty(),
+            "near unity says nothing about a"
+        );
+        assert!(
+            calibration_targets(&full, 0.55, none).is_empty(),
+            "close to a measured point"
+        );
+        // A standard speed that never succeeds must not shadow the
+        // far-speed measurement forever.
+        let two = [p(0.5, 1.6), p(1.5, 0.8)];
+        assert_eq!(calibration_targets(&two, 0.33, none), vec![2.5]);
+        assert_eq!(
+            calibration_targets(&two, 0.33, |s| (s - 2.5).abs() < f32::EPSILON),
+            vec![0.33],
+            "2.5 exhausted: the far speed is measured instead"
+        );
+        assert!(
+            calibration_targets(&full, 0.33, |_| true).is_empty(),
+            "everything exhausted: nothing more is measured"
+        );
+    }
+
+    #[test]
+    fn calibration_attempts_are_bounded_per_speed() {
+        let mut attempts = CalibrationAttempts::default();
+        assert!(!attempts.exhausted(1.5));
+        attempts.record(1.5);
+        assert!(!attempts.exhausted(1.5));
+        attempts.record(1.5);
+        assert!(attempts.exhausted(1.5), "two tries, then no more");
+        assert!(!attempts.exhausted(2.5), "other speeds are separate");
     }
 
     /// #239: the zero-shot seed defaults to 42 (stable clones) and the
