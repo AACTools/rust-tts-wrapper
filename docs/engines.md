@@ -332,6 +332,16 @@ always takes the buffered path (the stretch needs the whole
 utterance; boundaries are scaled to the stretched length), so rate
 and live delivery are mutually exclusive on this engine.
 
+**Mobile (#238)**: Phoenix — see the mobile note in "Native eSpeak NG"
+below: on iOS devices Phonon needs `-C target-feature=+fullfp16`
+(the repository's `.cargo/config.toml` sets it for `aarch64-apple-ios`;
+consumers who vendor the crate must pass it themselves, because
+`RUSTFLAGS` overrides config flags). That is a build-time workaround for
+xn-gemm's f16 kernels; the real fix is upstream (gate them on the target
+feature and fall back to scalar). Android arm64 fails to build the same
+way and is deliberately *not* forced: API 24 devices may lack FP16
+vector support, so Phonon there needs the upstream scalar fallback.
+
 **Licensing** (optional engine, user-supplied model): the code is
 MIT OR Apache-2.0; the English Phonon 31m model is Apache-2.0, but
 **Phonon 40m (the 15-language models) is CC-BY-NC 4.0
@@ -340,6 +350,35 @@ redistribute a build that bundles a 40m model, you are distributing
 CC-BY-NC material: credit Gradium, link the licence, say what you
 changed. Commercial products should ship the 31m English model or
 obtain their own licence.
+
+### Mobile engines (#238)
+
+What the published mobile artifacts carry now:
+
+| Artifact | Features | Offline voices |
+|---|---|---|
+| XCFramework (iOS device + simulator, macOS) | `cloud,sherpaonnx,sherpa-g2p,cloning,espeak-ng,phonon` | Sherpa-ONNX, eSpeak NG, Phonon |
+| `scripts/build-ios-sherpa.sh` static libraries | same (override with `RUST_TTS_IOS_FEATURES`) | same |
+| Android `.so`, `librust_tts_wrapper-cloud-<abi>.so` | `cloud,cloning,espeak-ng` | eSpeak NG |
+| Android `.so`, `librust_tts_wrapper-cloud-sherpa-<abi>.so` | `cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng` | Sherpa-ONNX (shared libs in `engine-libs-android-<abi>.tar.gz`), eSpeak NG |
+
+Notes:
+
+- **Phonon on iOS devices** needs `-C target-feature=+fullfp16`
+  (xn-gemm's f16 kernels); the repository's `.cargo/config.toml` sets it
+  for `aarch64-apple-ios`. Vendoring the crate elsewhere means passing
+  it yourself. **Phonon on Android** needs the upstream scalar fallback
+  (API 24 devices may lack FP16 vector support), so it is not shipped.
+- **eSpeak NG on mobile**: pass `dataPath` to a bundled data directory, or
+  set `VOICEGARDEN_LEXICON_DIR` and call `tts_provision_espeak_data()`.
+- **Sherpa-onnx on Android** links the prebuilt shared libraries that
+  `sherpa-onnx-sys` downloads (`libsherpa-onnx-c-api.so`,
+  `libonnxruntime.so`, …). They travel as `engine-libs-android-<abi>.tar.gz`;
+  an app must add them, or the files from the same archive, to its
+  `jniLibs/<abi>/` next to the wrapper `.so`. Models install through
+  `tts_model_install` or a path the app can read.
+- Everything else is the same as on desktop: no network is needed once
+  the models and data are in place.
 
 ### Combining offline engines in one process (#181)
 
@@ -549,11 +588,14 @@ front-end drops them).
 
 ### Native eSpeak NG (optional build)
 
-Enable `--features espeak-ng` on Linux, macOS, or Windows to link
-`espeak-ng-rs` directly. The feature is off by default in Cargo, but the
-standard release artifacts include it on desktop targets (the shared
-libraries, the NuGet package, and the macOS slices of the XCFramework;
-it is unavailable on Android/iOS). Since 0.4.0 the `espeak-ng-rs` library
+Enable `--features espeak-ng` on Linux, macOS, Windows, iOS or Android
+to link `espeak-ng-rs` directly (the crate is pure Rust and builds for
+aarch64-apple-ios, the iOS simulator and the Android ABIs — #238; wasm is
+excluded, it has no filesystem for the data directory). The feature is
+off by default in Cargo, but the standard release artifacts include it on
+desktop targets (the shared libraries, the NuGet package, and the
+XCFramework — all slices), in the Android `.so` files, and in the
+`build-ios-sherpa.sh` static libraries. Since 0.4.0 the `espeak-ng-rs` library
 itself is MIT OR Apache-2.0; the eSpeak NG voice data remains
 GPL-3.0-or-later and is loaded separately at runtime (not embedded by
 this feature), so its terms apply to distributions that ship the data.
@@ -567,6 +609,13 @@ then wrapper-provisioned base data (below), then the library's own data
 directory search (exe/cwd-relative, per-user dir, system install).
 Voice IDs are relative voice-file paths. Gender is unknown when
 the voice data does not specify it.
+
+On **iOS and Android** the voice data is not bundled with the app by the
+wrapper (it is GPL-3.0-or-later; ship it as a separate asset). Either add
+`espeak-ng-data` to the app bundle and pass `dataPath`, or set
+`VOICEGARDEN_LEXICON_DIR` to a writable sandbox directory before calling
+`tts_provision_espeak_data()` (the default cache is `$HOME/.voicegarden`,
+which is not writable on every mobile app).
 
 Base data provisioning: call `tts_provision_espeak_data()` once during
 setup to download the upstream eSpeak NG data set (dictionaries + phoneme

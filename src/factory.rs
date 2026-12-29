@@ -224,7 +224,13 @@ fn create_engine_inner(
         "espeak-ng" => {
             #[cfg(all(
                 feature = "espeak-ng",
-                any(target_os = "linux", target_os = "macos", target_os = "windows")
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows",
+                    target_os = "ios",
+                    target_os = "android"
+                )
             ))]
             {
                 let credentials = parse_credentials(credentials_json);
@@ -238,11 +244,17 @@ fn create_engine_inner(
             }
             #[cfg(not(all(
                 feature = "espeak-ng",
-                any(target_os = "linux", target_os = "macos", target_os = "windows")
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows",
+                    target_os = "ios",
+                    target_os = "android"
+                )
             )))]
             return Err(EngineSetupError::not_available(
                 engine_id,
-                "requires the 'espeak-ng' feature on a desktop platform",
+                "requires the 'espeak-ng' feature (desktop, iOS or Android)",
             ));
         }
         "system" => {
@@ -561,7 +573,13 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
 
     #[cfg(all(
         feature = "espeak-ng",
-        any(target_os = "linux", target_os = "macos", target_os = "windows")
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "ios",
+            target_os = "android"
+        )
     ))]
     engines.push(EngineDescriptor {
         id: "espeak-ng".into(),

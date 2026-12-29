@@ -192,6 +192,21 @@ jobs:
                 CC_$T="$TC/${TRIPLE}24-clang" AR_$T="$TC/llvm-ar" \
                 cargo build --locked --release --target $T --no-default-features --features cloud
           done
+      - name: Build Android arm64 with the offline engines (sherpa-onnx shared + eSpeak NG, #238)
+        if: matrix.android
+        shell: bash
+        run: |
+          NDK="$ANDROID_NDK_HOME"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          T=aarch64-linux-android
+          TUP=$(echo $T | tr a-z- A-Z_)
+          # sherpa-onnx-sys links its Android prebuilt shared libs (downloaded
+          # into target/sherpa-onnx-prebuilt) and copies them beside the .so.
+          env CARGO_TARGET_${TUP}_LINKER="$TC/${T}24-clang" \
+              CC_$T="$TC/${T}24-clang" AR_$T="$TC/llvm-ar" \
+              cargo build --locked --target $T --no-default-features \
+                  --features cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng
+          test -f "target/$T/debug/libsherpa-onnx-c-api.so"
       - name: Build all iOS targets (cloud only, staticlib)
         if: "!matrix.android"
         run: |

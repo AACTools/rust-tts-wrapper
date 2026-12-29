@@ -109,12 +109,24 @@ pub mod engine_schema;
 pub mod error_codes;
 #[cfg(all(
     feature = "espeak-ng",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "ios",
+        target_os = "android"
+    )
 ))]
 mod espeak_data;
 #[cfg(all(
     feature = "espeak-ng",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "ios",
+        target_os = "android"
+    )
 ))]
 mod espeak_engine;
 #[cfg(any(feature = "espeak-ng", feature = "googletrans"))]
@@ -1985,7 +1997,13 @@ pub extern "C" fn tts_provision_espeak_data() -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(not(all(
             feature = "espeak-ng",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "ios",
+                target_os = "android"
+            )
         )))]
         {
             set_error_detail(ErrorDetail::new(
@@ -1998,7 +2016,13 @@ pub extern "C" fn tts_provision_espeak_data() -> bool {
         }
         #[cfg(all(
             feature = "espeak-ng",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "ios",
+                target_os = "android"
+            )
         ))]
         {
             match crate::espeak_data::provision_base_data() {
@@ -2030,14 +2054,26 @@ pub extern "C" fn tts_espeak_data_provisioned() -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(not(all(
             feature = "espeak-ng",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "ios",
+                target_os = "android"
+            )
         )))]
         {
             false
         }
         #[cfg(all(
             feature = "espeak-ng",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "ios",
+                target_os = "android"
+            )
         ))]
         {
             crate::espeak_data::base_data_stamp_present()
