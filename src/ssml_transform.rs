@@ -243,6 +243,10 @@ impl TtsEngine for PhonemeTransformEngine {
         self.inner.engine_id()
     }
 
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        self.inner.streams_at(request)
+    }
+
     fn check_credentials(&self) -> TtsResult<bool> {
         self.inner.check_credentials()
     }

@@ -241,6 +241,21 @@ pub(crate) fn qwen_cancel_requested() -> bool {
 /// (the upstream contract). Reset at each speak, like sherpa's flag.
 static QWEN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a request takes the streaming route (#237): rate/pitch
+/// post-processing is whole-buffer, and only the plain and in-context
+/// voices have a streaming route upstream — `emb:` and reference-file
+/// clones fall back to batch, and a voice that does not parse will not
+/// get that far. (SSML with `<break>` is not visible here; it batches
+/// per segment.)
+fn streams_at_request(rate: f32, pitch: f32, voice: Option<&str>) -> bool {
+    (rate - 1.0).abs() < f32::EPSILON
+        && (pitch - 1.0).abs() < f32::EPSILON
+        && matches!(
+            parse_voice_spec(voice),
+            Ok(VoiceSpec::Plain | VoiceSpec::InContext { .. })
+        )
+}
+
 /// The parsed voice convention for one utterance.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoiceSpec {
@@ -1027,6 +1042,10 @@ impl TtsEngine for Qwen3LocalEngine {
         "qwen3-local"
     }
 
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio && streams_at_request(request.rate, request.pitch, request.voice)
+    }
+
     /// Models actually loaded (mirrors the cloud engines' credential
     /// check — for a local engine this is "are the GGUFs valid").
     fn check_credentials(&self) -> TtsResult<bool> {
@@ -1073,6 +1092,40 @@ mod nuget_build_tests {
     /// Batch delivery is in step — the audio up to each word, then the
     /// word — and a stop() between pieces ends it: nothing further is
     /// delivered or fired, and the caller is told.
+    /// #237: the streaming route only at default rate/pitch and for
+    /// voices that have one (plain and in-context; `emb:` and
+    /// reference-file clones fall back to batch, and a voice that does
+    /// not parse never gets a streaming route).
+    #[test]
+    fn streams_at_follows_rate_pitch_and_voice() {
+        let emb = crate::qwen3_local_support::encode_embedding(&vec![0.0; EMBEDDING_SIZE]);
+        assert!(streams_at_request(1.0, 1.0, None));
+        assert!(streams_at_request(1.0, 1.0, Some("en")));
+        assert!(streams_at_request(1.0, 1.0, Some("default")));
+        assert!(streams_at_request(
+            1.0,
+            1.0,
+            Some("icl:/tmp/ref.wav|hello there")
+        ));
+        assert!(
+            !streams_at_request(0.8, 1.0, None),
+            "a rate stretch buffers"
+        );
+        assert!(!streams_at_request(1.0, 1.2, None), "a pitch shift buffers");
+        assert!(
+            !streams_at_request(1.0, 1.0, Some(&emb)),
+            "emb: has no streaming route"
+        );
+        assert!(
+            !streams_at_request(1.0, 1.0, Some("/tmp/ref.wav")),
+            "a reference-file clone has no streaming route"
+        );
+        assert!(
+            !streams_at_request(1.0, 1.0, Some("icl:/tmp/ref.wav")),
+            "an icl: handle without a transcript does not parse"
+        );
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn batch_delivery_is_in_step_and_honours_stop() {

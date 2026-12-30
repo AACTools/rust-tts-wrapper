@@ -666,6 +666,11 @@ impl TtsEngine for SapiEngine {
     fn engine_id(&self) -> &'static str {
         "sapi"
     }
+    /// #237: SAPI plays to the default audio device; `on_audio` is never invoked, so
+    /// nothing is ever handed to the host during a request.
+    fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
+        false
+    }
 }
 
 impl Drop for SapiEngine {

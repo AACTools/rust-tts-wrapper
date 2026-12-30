@@ -1105,6 +1105,54 @@ fn pocket_synthesises_with_bundled_reference() {
     assert!(*total.lock().unwrap() > 0, "pocket produced no audio");
 }
 
+/// #239: a pocket clone keeps ONE voice across calls. sherpa's pocket
+/// implementation seeds its sampling noise from the `seed` generation
+/// extra, defaulting to -1 (re-rolled per call), so the same reference
+/// used to sound like a different voice every time. The wrapper pins
+/// seed 42 by default: identical audio across calls. A different seed
+/// is a different but equally stable realisation, and `seed: -1`
+/// restores per-call sampling.
+#[test]
+#[ignore]
+fn pocket_clone_is_stable_with_the_default_seed() {
+    let id = model_id("SHERPA_POCKET_MODEL", "kyutai-en-pocket-tts-int8");
+    skip_if_missing!(id);
+    let text = "Pocket clone stability check.";
+    let collect = |engine: &Arc<dyn TtsEngine>| -> Vec<u8> {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let b = buf.clone();
+        let mut cb = move |c: &[u8]| {
+            b.lock().unwrap().extend_from_slice(c);
+        };
+        engine
+            .speak(text, None, 1.0, 1.0, 1.0, Some(&mut cb), None, None)
+            .expect("pocket speak");
+        let v = buf.lock().unwrap().clone();
+        v
+    };
+    let seeded = |seed: i32| -> Arc<dyn TtsEngine> {
+        create_engine(
+            "sherpaonnx",
+            &format!(r#"{{"modelId":"{id}","seed":{seed}}}"#),
+        )
+        .expect("sherpaonnx engine")
+    };
+
+    let default = engine_for(&id);
+    let (a, b) = (collect(&default), collect(&default));
+    assert!(a.len() > 44, "pocket produced audio");
+    assert_eq!(a, b, "default seed: identical audio across calls");
+
+    let seven = seeded(7);
+    let (c, d) = (collect(&seven), collect(&seven));
+    assert_eq!(c, d, "seed 7 is stable across calls");
+    assert_ne!(a, c, "a different seed is a different realisation");
+
+    let rack = seeded(-1);
+    let (e, f) = (collect(&rack), collect(&rack));
+    assert_ne!(e, f, "seed -1 restores per-call sampling");
+}
+
 // ===== MMS spot-validation (#92) — native character front-end, no bundle =====
 //
 // MMS models have their own text front-end; the wrapper's vits-family

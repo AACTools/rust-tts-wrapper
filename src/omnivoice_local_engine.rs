@@ -726,6 +726,14 @@ impl TtsEngine for OmniVoiceLocalEngine {
         "omnivoice-local"
     }
 
+    /// #237: rate is coupled into the duration prior and streams (short
+    /// texts still arrive as the runtime's end-burst); a pitch request
+    /// collects the stream and replays it. Without an audio callback
+    /// there is nothing to hand over.
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio && (request.pitch - 1.0).abs() < f32::EPSILON
+    }
+
     /// Model + codec paths were validated by `ov_init` at construction
     /// (GH #69): if the engine exists, the setup works — Verified.
     fn check_credentials_status(&self) -> crate::types::TtsResult<crate::engine::CredentialCheck> {

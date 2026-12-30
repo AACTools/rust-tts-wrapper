@@ -132,6 +132,12 @@ static void check_setters(tts_ctx *ctx) {
     tts_set_rate(NULL, 1.0f);
     tts_set_pitch(NULL, 1.0f);
     tts_set_volume(NULL, 1.0f);
+
+    /* #237: the live-delivery query (no audio callback registered yet →
+     * 0; null ctx → 0). */
+    CHECK(tts_engine_streams(ctx, 1.0f, 1.0f) == 0, "no audio callback → not live");
+    tts_set_on_audio(ctx, NULL, NULL);
+    CHECK(tts_engine_streams(NULL, 1.0f, 1.0f) == 0, "null ctx → 0");
 }
 
 static void check_callbacks(tts_ctx *ctx) {

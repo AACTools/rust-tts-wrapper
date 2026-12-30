@@ -642,6 +642,23 @@ pub(crate) fn pcm16_mono_to_wav(pcm: &[u8], sample_rate: Option<u32>) -> TtsResu
     Ok(wav)
 }
 
+/// The delivery-relevant shape of one request, for
+/// [`TtsEngine::streams_at`] (#237): what the host registered and the
+/// rate/pitch it will ask for.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestShape<'a> {
+    /// Speed multiplier the request will use.
+    pub rate: f32,
+    /// Pitch multiplier the request will use.
+    pub pitch: f32,
+    /// The request's voice string.
+    pub voice: Option<&'a str>,
+    /// An audio callback is registered on the context.
+    pub wants_audio: bool,
+    /// A boundary callback is registered on the context.
+    pub wants_boundaries: bool,
+}
+
 /// Trait that every TTS engine must implement.
 ///
 /// Mirrors Swift's `TTSClient` protocol.
@@ -715,6 +732,24 @@ pub trait TtsEngine: Send + Sync + fmt::Debug {
 
     /// Return the unique identifier of this engine (e.g. `"system"`, `"sherpaonnx"`).
     fn engine_id(&self) -> &'static str;
+
+    /// Whether a request with this shape hands audio to `on_audio` while
+    /// it is being synthesised, rather than only once the whole
+    /// utterance is finished (#237).
+    ///
+    /// Engines that apply rate or pitch to finished audio (a
+    /// whole-buffer WSOLA stretch or shift), that deliver one buffer at
+    /// the end, that deliver a single JSON document, or that play to an
+    /// OS voice and never invoke `on_audio`, answer `false`. A host with
+    /// a no-audio watchdog (macOS kills a speech request that has
+    /// produced no audio for ten seconds) can then split its text
+    /// without knowing each engine's rule. The request's text is not
+    /// visible here, so shapes an engine batches anyway (qwen3-local
+    /// SSML with `<break>`) are not reflected. Default: `false` — every
+    /// engine answers explicitly.
+    fn streams_at(&self, _request: RequestShape<'_>) -> bool {
+        false
+    }
 
     /// Check whether the configured credentials are valid.
     /// Default: attempt to fetch voices as a validation.

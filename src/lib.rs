@@ -1157,6 +1157,65 @@ pub extern "C" fn tts_set_rate(ctx: *mut tts_ctx, rate: f32) {
     }));
 }
 
+/// Whether the engine will hand audio to this context's `on_audio`
+/// callback during a request at `rate`/`pitch` (#237), i.e. before the
+/// whole utterance is finished.
+///
+/// Returns `1` when audio is delivered as it is synthesised, `0` when
+/// the engine must finish (or buffer) the whole utterance first —
+/// because it applies rate or pitch to the finished audio, delivers
+/// one buffer at the end, answers with a single JSON document, or (the
+/// OS-playback engines: system, SAPI, AVSpeech) never invokes
+/// `on_audio` at all. Register `on_audio` (and any boundary callback)
+/// before asking: engines track what is registered. A host with a
+/// no-audio watchdog (macOS kills a speech request that has produced
+/// no audio for ten seconds) can split its text when the answer is `0`
+/// without knowing each engine's rule. The request's text is not
+/// visible here: shapes an engine batches anyway (qwen3-local SSML
+/// with `<break>`) are not reflected.
+///
+/// A null `ctx` returns `0` and sets the global error message.
+///
+/// # Safety
+///
+/// `ctx` must be valid.
+#[no_mangle]
+pub extern "C" fn tts_engine_streams(ctx: *mut tts_ctx, rate: f32, pitch: f32) -> i32 {
+    use crate::engine::RequestShape;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            set_error("tts_engine_streams: ctx is null");
+            return 0;
+        }
+        let ctx_ref = unsafe { &*ctx };
+        let voice = ctx_ref
+            .voice_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let wants_audio = ctx_ref
+            .on_audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cb
+            .is_some();
+        let wants_boundaries = ctx_ref
+            .on_boundary
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cb
+            .is_some();
+        i32::from(ctx_ref.engine.streams_at(RequestShape {
+            rate,
+            pitch,
+            voice: voice.as_deref(),
+            wants_audio,
+            wants_boundaries,
+        }))
+    }))
+    .unwrap_or(0)
+}
+
 /// Set the speech pitch (1.0 = normal).
 ///
 /// # Safety

@@ -376,6 +376,9 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::file("referenceAudio", "Reference audio (cloning)")
                     .help("WAV used as the zero-shot cloning reference"),
                 SetupField::text("referenceText", "Reference transcript"),
+                SetupField::number("seed", "Clone seed").default("42").help(
+                    "Pocket clones: fixed sampling seed so a clone keeps one voice across calls (-1 = re-roll per call). Zipvoice has no seed hook upstream (per-call sampling).",
+                ),
             ],
             EngineCapabilityInfo::new(true, true, true, true, false, false, false, true)
                 .note("Word timings are estimates; pitch is a duration-preserving shift"),

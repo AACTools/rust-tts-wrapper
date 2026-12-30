@@ -599,7 +599,7 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
         id: "sherpaonnx".into(),
         name: "Sherpa-ONNX".into(),
         needs_credentials: false,
-        credential_keys_json: r#"["modelPath","modelId","numThreads","numSteps","provider","referenceAudio","referenceText"]"#.into(),
+        credential_keys_json: r#"["modelPath","modelId","numThreads","numSteps","provider","referenceAudio","referenceText","seed"]"#.into(),
     });
 
     #[cfg(feature = "qwen3-local")]

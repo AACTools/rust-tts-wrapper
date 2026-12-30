@@ -355,6 +355,10 @@ impl<A: WordAlignSource + 'static> TtsEngine for AligningEngine<A> {
         self.inner.engine_id()
     }
 
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        self.inner.streams_at(request)
+    }
+
     fn check_credentials(&self) -> TtsResult<bool> {
         self.inner.check_credentials()
     }

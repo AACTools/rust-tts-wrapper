@@ -162,6 +162,12 @@ pub struct SherpaOnnxEngine {
     /// zero-shot voice-cloning models (zipvoice, pocket). When absent the
     /// first bundled `test_wavs/*.wav` is used.
     reference_audio: Option<PathBuf>,
+    /// Sampling seed for the zero-shot pocket clones (#239): sherpa's
+    /// pocket implementation re-rolls its sampling noise on every call
+    /// unless a `seed` generation extra is set, so the same reference
+    /// sounded like a different voice each time. 42 by default (matches
+    /// omnivoice-local); -1 restores per-call sampling.
+    seed: i32,
     /// Transcript matching [`Self::reference_audio`] — required by zipvoice
     /// (its bundled test wavs have known transcripts). Ignored by pocket,
     /// which clones from audio alone.
@@ -267,6 +273,9 @@ impl SherpaOnnxEngine {
         let mut reference_text: Option<String> = None;
         let mut lexicon_compat = false;
         let mut lexicon_cache: Option<PathBuf> = None;
+        // #239: fixed by default so a pocket clone keeps one voice across
+        // calls; `seed: -1` restores upstream's per-call sampling.
+        let mut seed = 42;
 
         if !credentials_json.is_empty() {
             // Numeric values are coerced to strings so callers can write
@@ -318,6 +327,9 @@ impl SherpaOnnxEngine {
                         reference_text = Some(t.clone());
                     }
                 }
+                if let Some(s) = creds.get("seed").and_then(|s| s.parse::<i32>().ok()) {
+                    seed = s;
+                }
                 if let Some(v) = creds.get("lexiconCompat") {
                     // accept "true"/"1" (JSON true stringifies to "true")
                     lexicon_compat = v.eq_ignore_ascii_case("true") || v == "1";
@@ -343,6 +355,7 @@ impl SherpaOnnxEngine {
             reference_text,
             lexicon_compat,
             lexicon_cache,
+            seed,
             compat_log_once: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "sherpa-g2p")]
             g2p: Mutex::new(None),
@@ -1087,12 +1100,24 @@ impl SherpaOnnxEngine {
             } else {
                 2
             };
+            // #239: pocket draws its sampling noise from the `seed`
+            // extra (-1 = re-roll per call, the upstream default); a
+            // fixed value keeps one clone's voice stable across calls.
+            // Zipvoice has no seed hook upstream (its noise is drawn
+            // inside the ONNX graph), so passing one there would be a
+            // false promise — it stays per-call sampled.
+            let extra = (model_info.model_type == "pocket").then(|| {
+                let mut extra = HashMap::new();
+                extra.insert("seed".to_string(), serde_json::Value::from(self.seed));
+                extra
+            });
             sherpa_onnx::GenerationConfig {
                 speed: rate.max(0.1),
                 num_steps,
                 reference_audio: Some(ref_samples),
                 reference_sample_rate: ref_rate,
                 reference_text,
+                extra,
                 ..Default::default()
             }
         } else {
@@ -1498,6 +1523,13 @@ impl TtsEngine for SherpaOnnxEngine {
 
     fn engine_id(&self) -> &'static str {
         "sherpaonnx"
+    }
+    /// #237: sherpa delivers each sentence batch through the generate
+    /// callback (rate is in the model; pitch is a per-batch shift), so
+    /// audio reaches `on_audio` as it is produced. Without an audio
+    /// callback it buffers for playback instead.
+    fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
+        request.wants_audio
     }
 }
 
@@ -3898,6 +3930,18 @@ mod tests {
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"10"}"#).num_steps, 10);
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"5"}"#).num_steps, 5);
         assert_eq!(SherpaOnnxEngine::new(r#"{"numSteps":"12"}"#).num_steps, 12);
+    }
+
+    /// #239: the zero-shot seed defaults to 42 (stable clones) and the
+    /// credential overrides it; -1 restores per-call sampling.
+    #[test]
+    fn test_engine_seed_default_and_override() {
+        assert_eq!(SherpaOnnxEngine::new("{}").seed, 42);
+        assert_eq!(SherpaOnnxEngine::new(r#"{"seed":"7"}"#).seed, 7);
+        assert_eq!(SherpaOnnxEngine::new(r#"{"seed":7}"#).seed, 7);
+        assert_eq!(SherpaOnnxEngine::new(r#"{"seed":"-1"}"#).seed, -1);
+        // Unparseable keeps the default.
+        assert_eq!(SherpaOnnxEngine::new(r#"{"seed":"random"}"#).seed, 42);
     }
 
     #[test]

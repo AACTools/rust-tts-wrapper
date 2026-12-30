@@ -145,6 +145,7 @@ function loadLibrary(explicitPath) {
     tts_set_voice: lib.func("void tts_set_voice(void *ctx, const char *voice_id)"),
     tts_set_rate: lib.func("void tts_set_rate(void *ctx, float rate)"),
     tts_set_pitch: lib.func("void tts_set_pitch(void *ctx, float pitch)"),
+    tts_engine_streams: lib.func("int32_t tts_engine_streams(void *ctx, float rate, float pitch)"),
     tts_set_volume: lib.func("void tts_set_volume(void *ctx, float volume)"),
     tts_get_voices: lib.func(
       "int32_t tts_get_voices(void *ctx, _Out_ tts_voice **out_voices, _Out_ int32_t *out_count)",
@@ -478,6 +479,15 @@ class TtsClient extends EventEmitter {
   setVolume(volume) {
     this._throwIfClosed();
     this._abi.protos.tts_set_volume(this._ctx, volume);
+  }
+  /**
+   * Whether this engine hands audio over live at this rate/pitch (#237).
+   * False means it finishes (or buffers) the whole utterance first, so a
+   * no-audio watchdog should split the text.
+   */
+  engineStreams(rate = 1.0, pitch = 1.0) {
+    this._throwIfClosed();
+    return this._abi.protos.tts_engine_streams(this._ctx, rate, pitch) !== 0;
   }
 
   // --- enumeration -------------------------------------------------------

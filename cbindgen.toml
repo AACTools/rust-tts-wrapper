@@ -28,6 +28,7 @@ include = [
   "tts_set_voice",
   "tts_set_rate",
   "tts_set_pitch",
+  "tts_engine_streams",
   "tts_set_volume",
   "tts_set_on_audio",
   "tts_set_on_boundary",
