@@ -1,6 +1,12 @@
 #![cfg(all(
     feature = "espeak-ng",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "ios",
+        target_os = "android"
+    )
 ))]
 
 //! End-to-end lexicon-dict overlay (voicegarden-lexicons#19

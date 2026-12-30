@@ -268,9 +268,15 @@ jobs:
             lib_ext: dll
             allow_failure: true
 
-          # --- Mobile: Android (all four ABIs, cloud-only) ---
+          # --- Mobile: Android (all four ABIs) ---
           # rustls everywhere (no OpenSSL), so these are pure-Rust builds
-          # against the NDK clang. API 24+ (Android 7.0) floor.
+          # against the NDK clang. API 24+ (Android 7.0) floor. The
+          # first set is cloud + cloning + eSpeak NG (the engine is really
+          # compiled in since #238; before, the feature was accepted but
+          # the crate was desktop-gated). The second set adds the
+          # sherpa-onnx offline voices: sherpa-onnx-sys links its Android
+          # prebuilt shared libraries and copies them next to the wrapper
+          # .so, and they are published as engine-libs-android-*.
           - target: aarch64-linux-android
             os: ubuntu-latest
             features: "cloud,cloning,espeak-ng"
@@ -295,6 +301,34 @@ jobs:
             label: "cloud-i686-linux-android"
             lib_ext: so
             android: true
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+            features: "cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng"
+            label: "cloud-sherpa-aarch64-linux-android"
+            lib_ext: so
+            android: true
+            engine_libs: "engine-libs-android-aarch64"
+          - target: armv7-linux-androideabi
+            os: ubuntu-latest
+            features: "cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng"
+            label: "cloud-sherpa-armv7-linux-android"
+            lib_ext: so
+            android: true
+            engine_libs: "engine-libs-android-armv7"
+          - target: x86_64-linux-android
+            os: ubuntu-latest
+            features: "cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng"
+            label: "cloud-sherpa-x86_64-linux-android"
+            lib_ext: so
+            android: true
+            engine_libs: "engine-libs-android-x86_64"
+          - target: i686-linux-android
+            os: ubuntu-latest
+            features: "cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng"
+            label: "cloud-sherpa-i686-linux-android"
+            lib_ext: so
+            android: true
+            engine_libs: "engine-libs-android-i686"
 
           # --- Mobile: iOS (staticlib; App Store forbids dylibs) ---
           - target: aarch64-apple-ios
@@ -394,6 +428,9 @@ jobs:
           case "${{ matrix.target }}" in
             x86_64-unknown-linux-gnu) archive=sherpa-onnx-v2.0.1-linux-x64-static-lib.tar.bz2 ;;
             aarch64-apple-darwin)     archive=sherpa-onnx-v2.0.1-osx-arm64-static-lib.tar.bz2 ;;
+            # One archive carries all four Android ABIs (#238).
+            aarch64-linux-android|armv7-linux-androideabi|x86_64-linux-android|i686-linux-android)
+              archive=sherpa-onnx-v2.0.1-android.tar.bz2 ;;
             *) echo "no pinned sherpa archive for ${{ matrix.target }} — extend scripts/ci/sherpa-archive-hashes.txt" >&2; exit 1 ;;
           esac
           dir=$(scripts/ci/fetch-sherpa-archive.sh "$archive")
@@ -438,6 +475,19 @@ jobs:
         with:
           name: ${{ matrix.engine_artifact || 'engine-libs-windows-x64' }}
           path: engine-libs
+      # #238: the sherpa-onnx shared libraries the Android .so links
+      # against (libsherpa-onnx-c-api.so, libonnxruntime.so, …) travel
+      # with the release as engine-libs-android-*.tar.gz; an app adds
+      # them to its jniLibs.
+      - name: Upload sherpa-onnx runtime libs (Android)
+        if: matrix.engine_libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.engine_libs }}
+          path: |
+            target/${{ matrix.target }}/release/libsherpa-onnx-c-api.so
+            target/${{ matrix.target }}/release/libonnxruntime.so
+          if-no-files-found: error
       - name: "Link offline engines"
         # Reconstruct the layout build.rs expects: QWEN3_TTS_LIB points
         # at a dir with build/qwen3tts.{dll,lib} and ggml/build/src/;

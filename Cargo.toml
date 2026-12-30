@@ -179,8 +179,11 @@ cloning = [
   "reqwest/multipart",
 ]
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android"))'.dependencies]
 # Upstream PR #53 (sample-accurate word events) shipped in 0.4.0.
+# Pure Rust: verified to build for aarch64-apple-ios, aarch64-apple-ios-sim
+# and the Android ABIs (#238), so the crate is no longer desktop-only. wasm
+# stays out: no filesystem for its data directory.
 espeak-ng = { version = "0.4.0", default-features = false, optional = true }
 
 [dependencies]

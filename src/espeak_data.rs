@@ -39,18 +39,31 @@ const STAMP_NAME: &str = ".provision.json";
 const DATA_DIR_NAME: &str = "espeak-ng-data";
 
 /// The voicegarden lexicon cache root — same resolution as the
-/// sherpa path (`VOICEGARDEN_LEXICON_DIR`, then
-/// `~/.voicegarden/lexicons`, then a cwd-relative fallback), so
-/// bundles provisioned for sherpa voices are found here too.
+/// sherpa path (`VOICEGARDEN_LEXICON_DIR`, then the platform cache
+/// dir, then a cwd-relative fallback), so bundles provisioned for
+/// sherpa voices are found here too.
 /// (Duplicated rather than shared: `sherpa_lexicon` is gated on the
-/// `sherpaonnx` feature, this module must work in espeak-only builds.)
+/// `sherpaonnx` feature, this module must work in espeak-only builds.
+/// Keep the iOS branch in sync with it — see #138: the iOS
+/// data-container root rejects the `.voicegarden` dot-directory on
+/// hardware, so `Library/Caches/voicegarden-lexicons` is the default
+/// there, and both features must agree on one cache root.)
 pub(crate) fn lexicon_cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("VOICEGARDEN_LEXICON_DIR") {
         return PathBuf::from(dir);
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     match home {
-        Some(h) => PathBuf::from(h).join(".voicegarden").join("lexicons"),
+        Some(h) => {
+            #[cfg(target_os = "ios")]
+            let dir = PathBuf::from(h)
+                .join("Library")
+                .join("Caches")
+                .join("voicegarden-lexicons");
+            #[cfg(not(target_os = "ios"))]
+            let dir = PathBuf::from(h).join(".voicegarden").join("lexicons");
+            dir
+        }
         None => PathBuf::from(".voicegarden-lexicons"),
     }
 }
@@ -595,12 +608,17 @@ fn compile_lexicon_dict(
     // copies.
     static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staging = std::env::temp_dir().join(format!(
-        "rust-tts-espeak-dict-{code}-{}-{seq}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("staging dir: {e}"))?;
+    let name = format!("rust-tts-espeak-dict-{code}-{}-{seq}", std::process::id());
+    // Prefer the cache root: on Android app sandboxes `temp_dir()` is
+    // usually unwritable (unless TMPDIR is set), which would make the
+    // overlay fail silently. Fall back to temp_dir for a read-only
+    // pre-seeded cache.
+    let mut staging = lexicon_cache_dir().join(&name);
+    if std::fs::create_dir_all(&staging).is_err() {
+        staging = std::env::temp_dir().join(&name);
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).map_err(|e| format!("staging dir: {e}"))?;
+    }
     let staged = |from: &Path, to: &str| -> Result<(), String> {
         std::fs::copy(from, staging.join(to)).map_err(|e| format!("stage {to}: {e}"))?;
         Ok(())

@@ -11,8 +11,8 @@ Inventory of every licence that must travel with the shipped binaries:
      union of every feature combination (a superset of anything any
      release leg links; issue #143's lock pins the versions). The native
      eSpeak crate (library MIT OR Apache-2.0; its separately distributed
-     voice data is GPL-3.0-or-later) ships in the standard desktop
-     artifacts and is listed like every other crate.
+     voice data is GPL-3.0-or-later) ships in the standard desktop, iOS
+     and Android artifacts and is listed like every other crate.
 
 Licence texts live in ``scripts/licences/<SPDX-ID>.txt`` (extracted
 from the crates themselves, not retyped). Compound SPDX expressions
@@ -196,7 +196,7 @@ def main() -> int:
         print(f"cargo metadata failed: {meta.stderr}", file=sys.stderr)
         return 1
     packages = json.loads(meta.stdout)["packages"]
-    # The native eSpeak library ships in the standard desktop artifacts
+    # The native eSpeak library ships in the standard desktop and mobile artifacts
     # (MIT OR Apache-2.0) and is always listed; --include-gpl-espeak is a
     # deprecated no-op kept so older commands keep working.
 

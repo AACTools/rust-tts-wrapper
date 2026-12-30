@@ -76,6 +76,12 @@ rustc-link-lib = [
 ]
 TOML
 
-export IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET:-15.0}
+# iOS 16 floor: matches Package.swift's `.iOS(.v16)` deployment target.
+export IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET:-16.0}
+# #238: the XCFramework and this script now carry eSpeak NG and Phonon
+# too (xn-gemm picks its FP16 or NEON kernel at run time, so no extra
+# target-feature flag is needed). Override the set with
+# RUST_TTS_IOS_FEATURES.
+FEATURES="${RUST_TTS_IOS_FEATURES:-cloud,sherpaonnx,sherpa-g2p,cloning,espeak-ng,phonon}"
 cargo rustc --config "$scratch/sherpa.toml" --target "$target" "$@" \
-  --no-default-features --features cloud,sherpaonnx,sherpa-g2p,cloning --lib --crate-type staticlib
+  --no-default-features --features "$FEATURES" --lib --crate-type staticlib
