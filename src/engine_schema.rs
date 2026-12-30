@@ -379,6 +379,12 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
                 SetupField::number("seed", "Clone seed").default("42").help(
                     "Pocket clones: fixed sampling seed so a clone keeps one voice across calls (-1 = re-roll per call). Zipvoice has no seed hook upstream (per-call sampling).",
                 ),
+                SetupField::choice("rateMode", "Rate mode")
+                    .choices(&["native", "proportional"])
+                    .default("native")
+                    .help(
+                        "proportional: total duration tracks 1/rate (the model's speed is calibrated per model and a pitch-preserving stretch covers the rest; a few extra syntheses while it learns). native: the model's own speed, whose duration response varies by model.",
+                    ),
             ],
             EngineCapabilityInfo::new(true, true, true, true, false, false, false, true)
                 .note("Word timings are estimates; pitch is a duration-preserving shift"),
