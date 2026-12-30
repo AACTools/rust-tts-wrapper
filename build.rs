@@ -12,6 +12,15 @@ fn main() {
          Current target OS: {target_os:?}. Remove --features sapi for this target."
     );
 
+    // Google Play requires 16 KB page-aligned shared libraries on current
+    // Android target SDKs (arm64-v8a and x86_64; 32-bit stays 4 KB). The
+    // sherpa-onnx prebuilt libraries are already 16 KB aligned; the wrapper's
+    // own .so must match or the app fails to install on 16 KB devices.
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if target_os == "android" && matches!(target_arch.as_str(), "aarch64" | "x86_64") {
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+    }
+
     let crate_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let config = cbindgen::Config::from_file("cbindgen.toml").unwrap_or_default();
     match cbindgen::Builder::new()

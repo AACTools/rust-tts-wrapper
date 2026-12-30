@@ -332,15 +332,15 @@ always takes the buffered path (the stretch needs the whole
 utterance; boundaries are scaled to the stretched length), so rate
 and live delivery are mutually exclusive on this engine.
 
-**Mobile (#238)**: Phoenix — see the mobile note in "Native eSpeak NG"
-below: on iOS devices Phonon needs `-C target-feature=+fullfp16`
-(the repository's `.cargo/config.toml` sets it for `aarch64-apple-ios`;
-consumers who vendor the crate must pass it themselves, because
-`RUSTFLAGS` overrides config flags). That is a build-time workaround for
-xn-gemm's f16 kernels; the real fix is upstream (gate them on the target
-feature and fall back to scalar). Android arm64 fails to build the same
-way and is deliberately *not* forced: API 24 devices may lack FP16
-vector support, so Phonon there needs the upstream scalar fallback.
+**Mobile (#238)**: see the mobile notes under "Mobile engines (#238)"
+below.
+Phonon builds for iOS device targets without any extra compiler flag:
+xn-gemm's f16 kernels are gated with `#[target_feature(enable =
+"neon,fp16")]` and dispatch at run time through
+`is_aarch64_feature_detected!("fp16")`, falling back to its plain NEON
+kernel on devices without FP16 arithmetic (e.g. A9/A9X iPads that run
+iPadOS 16). Android does not ship Phonon yet because that target is not
+validated.
 
 **Licensing** (optional engine, user-supplied model): the code is
 MIT OR Apache-2.0; the English Phonon 31m model is Apache-2.0, but
@@ -359,24 +359,33 @@ What the published mobile artifacts carry now:
 |---|---|---|
 | XCFramework (iOS device + simulator, macOS) | `cloud,sherpaonnx,sherpa-g2p,cloning,espeak-ng,phonon` | Sherpa-ONNX, eSpeak NG, Phonon |
 | `scripts/build-ios-sherpa.sh` static libraries | same (override with `RUST_TTS_IOS_FEATURES`) | same |
-| Android `.so`, `librust_tts_wrapper-cloud-<abi>.so` | `cloud,cloning,espeak-ng` | eSpeak NG |
-| Android `.so`, `librust_tts_wrapper-cloud-sherpa-<abi>.so` | `cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng` | Sherpa-ONNX (shared libs in `engine-libs-android-<abi>.tar.gz`), eSpeak NG |
+| iOS release static libraries, `librust_tts_wrapper-cloud-<target>.a` (`aarch64-apple-ios`, `aarch64-apple-ios-sim`) | `cloud,cloning,espeak-ng` | eSpeak NG |
+| Android `.so`, `librust_tts_wrapper-cloud-<abi>-linux-android.so` | `cloud,cloning,espeak-ng` | eSpeak NG |
+| Android `.so`, `librust_tts_wrapper-cloud-sherpa-<abi>-linux-android.so` | `cloud,cloning,sherpaonnx,sherpa-g2p,espeak-ng` | Sherpa-ONNX (shared libs in `engine-libs-android-<abi>.tar.gz`), eSpeak NG |
 
 Notes:
 
-- **Phonon on iOS devices** needs `-C target-feature=+fullfp16`
-  (xn-gemm's f16 kernels); the repository's `.cargo/config.toml` sets it
-  for `aarch64-apple-ios`. Vendoring the crate elsewhere means passing
-  it yourself. **Phonon on Android** needs the upstream scalar fallback
-  (API 24 devices may lack FP16 vector support), so it is not shipped.
+- **Phonon on iOS devices** needs no extra build flag: xn-gemm's f16
+  kernels carry `#[target_feature(enable = "neon,fp16")]` and select
+  themselves at run time with `is_aarch64_feature_detected!("fp16")`,
+  using the plain NEON fallback on hardware without FP16 arithmetic
+  (A9/A9X iPads still on iPadOS 16). The Apple builds target iOS 16 to
+  match `Package.swift`'s `.iOS(.v16)` floor. **Phonon on Android** is
+  not shipped: that target has not been validated yet.
 - **eSpeak NG on mobile**: pass `dataPath` to a bundled data directory, or
-  set `VOICEGARDEN_LEXICON_DIR` and call `tts_provision_espeak_data()`.
-- **Sherpa-onnx on Android** links the prebuilt shared libraries that
-  `sherpa-onnx-sys` downloads (`libsherpa-onnx-c-api.so`,
-  `libonnxruntime.so`, …). They travel as `engine-libs-android-<abi>.tar.gz`;
-  an app must add them, or the files from the same archive, to its
-  `jniLibs/<abi>/` next to the wrapper `.so`. Models install through
-  `tts_model_install` or a path the app can read.
+  call `tts_provision_espeak_data()`. Provisioning caches under
+  `Library/Caches/voicegarden-lexicons` on iOS (the same root sherpa
+  bundles use); on Android set `VOICEGARDEN_LEXICON_DIR` to a writable
+  app directory first.
+- **Sherpa-onnx on Android** links the prebuilt shared libraries from
+  the pinned `sherpa-onnx-v2.0.1-android.tar.bz2` archive
+  (`libsherpa-onnx-c-api.so` and `libonnxruntime.so`). They travel as
+  `engine-libs-android-<abi>.tar.gz`; an app must add them, or the files
+  from the same archive, to its `jniLibs/<abi>/` next to the wrapper
+  `.so`. `<abi>` in the asset names is the Rust ABI: `aarch64` =
+  `arm64-v8a`, `armv7` = `armeabi-v7a`, `x86_64` = `x86_64`, `i686` =
+  `x86`. Models install through `tts_model_install` or a path the app
+  can read.
 - Everything else is the same as on desktop: no network is needed once
   the models and data are in place.
 
@@ -470,7 +479,7 @@ stretch back by the same factor) — no longer the plain resampling of
 earlier releases, which changed the duration and desynchronised
 boundaries.
 
-For iOS 15 and later, build the static library with
+For iOS 16 and later, build the static library with
 `scripts/build-ios-sherpa.sh aarch64-apple-ios` for a device or
 `scripts/build-ios-sherpa.sh aarch64-apple-ios-sim` for an Apple Silicon
 simulator. Use `x86_64-apple-ios` for an Intel simulator. Install the
@@ -612,10 +621,11 @@ the voice data does not specify it.
 
 On **iOS and Android** the voice data is not bundled with the app by the
 wrapper (it is GPL-3.0-or-later; ship it as a separate asset). Either add
-`espeak-ng-data` to the app bundle and pass `dataPath`, or set
-`VOICEGARDEN_LEXICON_DIR` to a writable sandbox directory before calling
-`tts_provision_espeak_data()` (the default cache is `$HOME/.voicegarden`,
-which is not writable on every mobile app).
+`espeak-ng-data` to the app bundle and pass `dataPath`, or call
+`tts_provision_espeak_data()` to download it into the cache root. That
+root is `Library/Caches/voicegarden-lexicons` on iOS (shared with the
+sherpa bundles); on Android set `VOICEGARDEN_LEXICON_DIR` to a writable
+app directory first, since `$HOME` is not dependable there.
 
 Base data provisioning: call `tts_provision_espeak_data()` once during
 setup to download the upstream eSpeak NG data set (dictionaries + phoneme
