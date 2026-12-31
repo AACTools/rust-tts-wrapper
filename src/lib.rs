@@ -117,7 +117,7 @@ pub mod error_codes;
         target_os = "android"
     )
 ))]
-mod espeak_data;
+pub mod espeak_data;
 #[cfg(all(
     feature = "espeak-ng",
     any(
@@ -147,6 +147,7 @@ pub mod local_models;
 pub mod omnivoice_model_source;
 pub mod pronunciation;
 pub mod pronunciation_mw;
+pub mod registry;
 #[cfg(all(feature = "sapi", target_os = "windows"))]
 mod sapi_engine;
 #[cfg(feature = "sherpaonnx")]

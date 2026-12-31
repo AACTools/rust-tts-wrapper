@@ -104,6 +104,15 @@ for setup in rust_tts_wrapper::engine_schema::engine_setup_schemas() {
 Every schema field key is also listed in the engine descriptor's
 `credential_keys_json` (compat for older callers).
 
+## Registering an engine from another crate
+
+Engines do not have to live in this crate. A downstream crate
+implements `TtsEngine` (and optionally `ModelSource`), submits one
+`registry::EngineRegistration` with `inventory::submit!`, and becomes
+reachable through the factory, the setup schema and the model catalogue
+as soon as it is linked — see `src/registry.rs` and "Engines from other
+crates" in [engines.md](engines.md).
+
 ## Errors
 
 Failures are classified into stable [`TtsErrorCode`]s (GH #69) at their

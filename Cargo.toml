@@ -51,12 +51,19 @@ required-features = ["sherpaonnx"]
 # (feature + target_os).
 default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
+# Shared model-install tooling (ureq download with resume, tar.gz/bz2
+# extraction, sha256 verification, disk preflight, process install lock).
+# Enabled by every local engine and available to external engine crates
+# that register through `registry::EngineRegistration`.
+installer = [
+  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+]
 # Native eSpeak (library MIT OR Apache-2.0; voice data GPL-3.0-or-later, loaded separately).
 # The installer dep family powers base-data provisioning (ureq download,
 # tar.gz extract, sha256 verify) reusing local_models::install.
 espeak-ng = [
   "dep:espeak-ng",
-  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+  "installer",
 ]
 # Undocumented Google Translate consumer endpoint.
 googletrans = ["cloud"]
@@ -82,7 +89,7 @@ ssml-phoneme = ["byt5-p2g", "ssml-expand"]
 phonon = [
   "dep:ptts",
   # the model installer (#102/#180): shared machinery + HF downloads
-  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+  "installer",
 ]
 
 # wrapper-level <say-as> expansion (characters/cardinal/ordinal/date/
@@ -98,7 +105,7 @@ omnivoice-local = [
   "dep:hound",
   "ssml-expand",
   # the model installer (#102 Phase 2): shared machinery + registry rows
-  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+  "installer",
   "dep:sherpa-onnx-models",
 ]
 # #139: in-process playback (cpal) for the sherpa local-play path on
@@ -113,7 +120,7 @@ sherpaonnx = ["sherpa-onnx", "dep:sherpa-onnx-models", "dep:unicode-normalizatio
     "windows",
     # the model installer (#102): HTTP with resume, archives, checksums,
     # disk preflight — same client family as voicegarden-lexicons (ureq)
-    "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2"]
+    "installer"]
 # German Piper G2P uses the same FST crate version as VoiceGarden's
 # bundle loader. Its ONNX feature is disabled for Sherpa builds.
 sherpa-g2p = ["dep:voicegarden-lexicons", "dep:floravox-g2p-fst"]
@@ -133,7 +140,7 @@ floravox = [
   # the model installer (#102): the floravox source installs through
   # the same shared machinery as sherpa; the embedded registry crate
   # is shared with sherpaonnx (the floravox-student + patched rows)
-  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+  "installer",
   "dep:sherpa-onnx-models",
 ]
 # Lexicon + Phonetisaurus G2P chains for non-English phoneme voices, plus
@@ -164,7 +171,7 @@ qwen3-local = [
   "dep:base64",
   "ssml-expand",
   # the model installer (#102/#180): adopt + catalogue machinery
-  "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
+  "installer",
 ]
 # Voice cloning: VoiceIdentity/VoiceCloning trait, LJSpeech corpus, Apple
 # Personal Voice export import, and enrollment clients for the instant
@@ -192,6 +199,8 @@ reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"], def
 zip = { version = "8", default-features = false, features = ["deflate"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"  # non-optional: factory parse_credentials needs it (#58)
+# Link-time engine registration for downstream crates (registry.rs).
+inventory = "0.3"
 # Exact pin: the i686-windows publish job links a prebuilt static lib
 # downloaded from the k2-fsa release of THIS version (see publish.yml
 # "Download sherpa-onnx x86 prebuilt"). A minor drift (crate 1.13.4 with

@@ -442,6 +442,45 @@ Node:
 - models: install them with the model API (`tts_model_install`) or
   point `modelsDir` / `modelPath` at your own files.
 
+### Engines from other crates (`registry`)
+
+An engine that lives outside this crate — because it should not be a
+dependency of the wrapper, or to keep a licence boundary — registers
+itself at link time instead of getting a `match` arm here. The crate
+implements `TtsEngine` and (for downloadable voices) `ModelSource`,
+then submits one `registry::EngineRegistration` through
+`inventory::submit!`:
+
+```rust,ignore
+use rust_tts_wrapper::registry::{EngineRegistration, EngineSchema, SchemaField};
+
+inventory::submit! {
+    EngineRegistration {
+        id: "my-engine",
+        name: "My engine",
+        needs_credentials: false,
+        credential_keys_json: r#"["modelPath"]"#,
+        schema: EngineSchema::new(true, false, true, true, false, true, false, true)
+            .fields(&[SchemaField::directory("modelPath", "Model folder")]),
+        model_source: Some(&MY_SOURCE),
+        create: my_create, // fn(&str) -> Result<Arc<dyn TtsEngine>, EngineSetupError>
+    }
+}
+```
+
+Linking that crate is all the wiring there is. Because every wrapper
+surface reads the same value, a registered engine appears in
+`engine_list()` and `engine_setup_schemas()` (flags, notes and setup
+fields become its `EngineCapabilityInfo`), `create_engine(id, json)`
+builds it, and `local_models::sources()` lists its `ModelSource` — the
+same reachability and schema guards the built-in engines pass apply to
+it. Downstream `ModelSource` implementations reuse the public install
+machinery in `local_models::install` (`fetch_or_reuse`,
+`preflight_disk`, `with_install_lock`, `atomic_swap`,
+`InstallManifest`, `UreqFetcher`), and `espeak_data::resolve_data_dir`
+for the eSpeak NG data directory. The engine's own docs carry its
+licence notes; the wrapper ships none of its code or data.
+
 ### floravox
 
 [floravox](https://github.com/AACTools/floravox) (Apache-2.0 OR MIT,

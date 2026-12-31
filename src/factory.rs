@@ -468,6 +468,11 @@ fn create_engine_inner(
         _ => {}
     }
 
+    // Downstream crate registrations (registry::EngineRegistration).
+    if let Some(registration) = crate::registry::find(engine_id) {
+        return (registration.create)(credentials_json);
+    }
+
     // Cloud catch-all. If the cloud feature is on we delegate; otherwise the
     // engine id is unknown to this build.
     #[cfg(feature = "cloud")]
@@ -729,6 +734,9 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
             });
         }
     }
+
+    // Engines registered by downstream crates.
+    engines.extend(crate::registry::descriptors());
 
     engines
 }

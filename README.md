@@ -43,13 +43,13 @@ cargo build --no-default-features --features avsynth,cloud  # macOS
 
 | Doc | Contents |
 |---|---|
-| [Rust usage](docs/rust.md) | creating engines, callbacks, voices, errors, setup schema, timeline, feature flags |
+| [Rust usage](docs/rust.md) | creating engines, callbacks, voices, errors, setup schema, timeline, feature flags, registering engines from other crates |
 | [.NET usage](docs/dotnet.md) | NuGet package, `TtsClient`, the `AbstractTtsClient` adapter, migration guide |
 | [Python usage](docs/python.md) | ctypes client, loading, examples |
 | [Node usage](docs/node.md) | npm package, events API |
 | [Swift usage](docs/swift.md) | SwiftPM package |
 | [C ABI reference](docs/c-abi.md) | every symbol, ownership rules, error codes |
-| [Engines](docs/engines.md) | capability matrix, credential keys, local-engine guides |
+| [Engines](docs/engines.md) | capability matrix, credential keys, local-engine guides, engines from other crates |
 | [Voice cloning](docs/voice-cloning.md) | banking, enrollment, consent-gated providers |
 
 Full API docs are generated from source (`#![warn(missing_docs)]`

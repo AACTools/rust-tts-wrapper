@@ -369,6 +369,7 @@ pub fn sources() -> Vec<&'static dyn ModelSource> {
     v.push(&crate::phonon_model_source::PHONON_SOURCE);
     #[cfg(feature = "qwen3-local")]
     v.push(&crate::qwen3_model_source::QWEN3_SOURCE);
+    v.extend(crate::registry::model_sources());
     v
 }
 
@@ -440,46 +441,55 @@ pub fn find_source(
 // via a shared internal feature.
 // ──────────────────────────────────────────────────────────────────
 
-#[cfg(any(
-    feature = "sherpaonnx",
-    feature = "floravox",
-    feature = "omnivoice-local",
-    feature = "phonon",
-    feature = "qwen3-local",
-    feature = "espeak-ng"
-))]
-pub(crate) mod install {
+/// Shared local-model install machinery (feature `installer`).
+///
+/// Public so downstream engines implementing [`ModelSource`] can reuse
+/// the same verified download, archive extraction, disk preflight,
+/// process-wide lock, and atomic swap as the built-in sources.
+#[cfg(feature = "installer")]
+pub mod install {
     use super::{CancelFn, InstallError, ProgressFn};
     use std::io::{Read, Write as _};
 
     /// lowercase hex digits (digest formatting without per-byte format!)
     const HEX: &[u8; 16] = b"0123456789abcdef";
     use std::path::{Path, PathBuf};
+    /// cbindgen:ignore
     /// The minimum plausibly-valid download: GitHub release assets can
     /// return HTTP 200 with a 9-byte "Not Found" text body depending on
     /// User-Agent (live-verified in the Dasher-GTK integration) — status
-    /// alone proves nothing.
-    pub(crate) const MIN_DOWNLOAD_BYTES: u64 = 1024;
+    /// alone proves nothing. (Rust-side helper for external engines'
+    /// installers; not part of the C ABI.)
+    pub const MIN_DOWNLOAD_BYTES: u64 = 1024;
 
     /// The User-Agent that gets real bytes from GitHub release assets.
-    pub(crate) const HTTP_USER_AGENT: &str =
-        concat!("rust-tts-wrapper/", env!("CARGO_PKG_VERSION"));
+    pub const HTTP_USER_AGENT: &str = concat!("rust-tts-wrapper/", env!("CARGO_PKG_VERSION"));
 
     /// The neutral install marker (never consumer-branded — #102 F8):
     /// `{ id, engine, sha256, files, installed_at }` inside the model dir.
-    pub(crate) const MANIFEST_NAME: &str = ".installed";
+    pub const MANIFEST_NAME: &str = ".installed";
 
     #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
-    pub(crate) struct InstallManifest {
+    /// The neutral `.installed` marker written inside a model directory.
+    pub struct InstallManifest {
+        /// Model id.
         pub id: String,
+        /// Engine id that installed the model.
         pub engine: String,
+        /// Hex sha256 of the installed artifact set.
         pub sha256: String,
+        /// Relative paths of the installed files.
         pub files: Vec<String>,
+        /// Unix epoch seconds of the install.
         pub installed_at: u64,
     }
 
     impl InstallManifest {
-        pub(crate) fn write_to(&self, dir: &Path) -> Result<(), InstallError> {
+        /// Write the marker into `dir`.
+        ///
+        /// # Errors
+        /// [`InstallError`] on serialization or filesystem failure.
+        pub fn write_to(&self, dir: &Path) -> Result<(), InstallError> {
             let path = dir.join(MANIFEST_NAME);
             serde_json::to_string_pretty(self)
                 .map_err(|e| {
@@ -491,7 +501,9 @@ pub(crate) mod install {
                 })
         }
 
-        pub(crate) fn read_from(dir: &Path) -> Option<Self> {
+        /// Read the marker from `dir`, if present and valid.
+        #[must_use]
+        pub fn read_from(dir: &Path) -> Option<Self> {
             serde_json::from_str(&std::fs::read_to_string(dir.join(MANIFEST_NAME)).ok()?).ok()
         }
     }
@@ -499,9 +511,13 @@ pub(crate) mod install {
     /// The byte-range GET the installer needs. A trait so the machinery
     /// is testable without a network: production uses ureq, tests inject
     /// a fixture server.
-    pub(crate) trait HttpFetch {
+    pub trait HttpFetch {
         /// Stream `url` (optionally resuming at `from` bytes) to `sink`,
         /// returning bytes written. `None` content-length = unknown.
+        ///
+        /// # Errors
+        /// Returns an error message on transport failure or when `sink`
+        /// rejects the bytes.
         fn get_range(
             &self,
             url: &str,
@@ -511,7 +527,7 @@ pub(crate) mod install {
     }
 
     /// Production fetcher: ureq with the wrapper User-Agent.
-    pub(crate) struct UreqFetcher;
+    pub struct UreqFetcher;
 
     /// A ureq agent that keeps the `Authorization` header across
     /// SAME-HOST redirects only. Hugging Face answers `/resolve/...`
@@ -520,7 +536,8 @@ pub(crate) mod install {
     /// the header must not follow a cross-host redirect (loop-review
     /// finding: ureq's default drops it on EVERY redirect, so an
     /// approved token could never authenticate).
-    pub(crate) fn hf_agent() -> ureq::Agent {
+    #[must_use]
+    pub fn hf_agent() -> ureq::Agent {
         agent_builder()
             .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
             .build()
@@ -537,7 +554,7 @@ pub(crate) mod install {
     /// (Hugging Face gated checkpoints, GH #186). The token never grants
     /// access by itself: Hugging Face still answers 401/403 until the
     /// account has accepted the model's terms.
-    pub(crate) struct BearerFetcher<'a> {
+    pub struct BearerFetcher<'a> {
         /// The Hugging Face access token.
         pub token: &'a str,
     }
@@ -624,8 +641,12 @@ pub(crate) mod install {
     /// re-download files that completed. `staging_file` is kept when
     /// its bytes hash to `sha256`; otherwise the download runs (the
     /// `.part` at `part` resumes it) and the verified file moves in.
+    ///
+    /// # Errors
+    /// [`InstallError`] on cancellation, checksum mismatch, transport
+    /// failure, or filesystem failure while staging.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_or_reuse(
+    pub fn fetch_or_reuse(
         fetcher: &dyn HttpFetch,
         url: &str,
         sha256: &str,
@@ -686,7 +707,10 @@ pub(crate) mod install {
 
     /// Magic bytes for the archive formats the installer extracts
     /// (bzip2 `BZh`, gzip `1f 8b`); `None` = no known magic (raw file).
-    pub(crate) fn archive_kind(path: &Path) -> Result<Option<&'static str>, InstallError> {
+    ///
+    /// # Errors
+    /// [`InstallError::Io`] when the file cannot be opened or read.
+    pub fn archive_kind(path: &Path) -> Result<Option<&'static str>, InstallError> {
         let mut magic = [0u8; 3];
         let mut f =
             std::fs::File::open(path).map_err(|e| InstallError::Io("magic open".into(), e))?;
@@ -705,8 +729,12 @@ pub(crate) mod install {
     /// Fetch `url` into `dest` (a `.part` path), resuming when the part
     /// file already exists, verifying magic bytes + minimum size + sha256
     /// on completion. Returns the digest actually downloaded.
+    ///
+    /// # Errors
+    /// [`InstallError`] on cancellation, checksum mismatch, transport
+    /// failure, an implausibly small response, or filesystem failure.
     #[allow(clippy::cast_precision_loss)] // progress fractions
-    pub(crate) fn fetch_verified(
+    pub fn fetch_verified(
         fetcher: &dyn HttpFetch,
         url: &str,
         expected_sha256: &str,
@@ -836,8 +864,12 @@ pub(crate) mod install {
     /// Extract a verified archive (by magic bytes) or copy a raw file
     /// into `dest_dir`, refusing path traversal. Archives with a single
     /// top-level directory are stripped (the canonical engine layout).
+    ///
+    /// # Errors
+    /// [`InstallError`] on cancellation, corrupt archives, path traversal,
+    /// or filesystem failure.
     #[allow(clippy::cast_precision_loss)] // progress fractions
-    pub(crate) fn extract_into(
+    pub fn extract_into(
         archive: &Path,
         kind: Option<&str>,
         raw_target: &str,
@@ -1010,7 +1042,12 @@ pub(crate) mod install {
     /// Disk preflight (#102 F7): `wanted` bytes (download + expansion
     /// headroom, computed by the caller) vs available space on the
     /// models filesystem.
-    pub(crate) fn preflight_disk(dir: &Path, wanted: u64) -> Result<(), InstallError> {
+    ///
+    /// # Errors
+    /// [`InstallError::InsufficientDisk`] when `wanted` exceeds free
+    /// space, or [`InstallError::Io`] when the directory cannot be
+    /// created or probed.
+    pub fn preflight_disk(dir: &Path, wanted: u64) -> Result<(), InstallError> {
         use fs2::available_space;
         std::fs::create_dir_all(dir).map_err(|e| InstallError::Io("models dir".into(), e))?;
         let free = available_space(dir).map_err(|e| InstallError::Io("disk probe".into(), e))?;
@@ -1025,7 +1062,11 @@ pub(crate) mod install {
 
     /// Run `body` under the install lock, failing fast with
     /// [`InstallError::InstallInProgress`] when another install runs.
-    pub(crate) fn with_install_lock<T>(body: impl FnOnce() -> T) -> Result<T, InstallError> {
+    ///
+    /// # Errors
+    /// [`InstallError::InstallInProgress`] when another install holds
+    /// the lock.
+    pub fn with_install_lock<T>(body: impl FnOnce() -> T) -> Result<T, InstallError> {
         match INSTALL_LOCK.try_lock() {
             Ok(_guard) => Ok(body()),
             Err(std::sync::TryLockError::Poisoned(p)) => {
@@ -1041,7 +1082,11 @@ pub(crate) mod install {
     /// semantics leave open mmaps on the old inode; on Windows an open
     /// model file fails the swap with an `InUse` detail instead of
     /// corrupting anything.
-    pub(crate) fn atomic_swap(staging: &Path, final_dir: &Path) -> Result<(), InstallError> {
+    ///
+    /// # Errors
+    /// [`InstallError::InUse`] when a live engine holds the old tree
+    /// open, or [`InstallError::Io`] on filesystem failure.
+    pub fn atomic_swap(staging: &Path, final_dir: &Path) -> Result<(), InstallError> {
         let parent = final_dir.parent().ok_or_else(|| {
             InstallError::Io("swap parent".into(), std::io::Error::other("no parent"))
         })?;
