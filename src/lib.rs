@@ -143,6 +143,10 @@ mod googletrans_engine;
 /// compiled — with no local engine features the catalogue is simply
 /// empty (the FFI symbols exist for ABI stability regardless).
 pub mod local_models;
+/// Per-language number normalizers on their own (feature
+/// `number-normalizers`): the pure part of [`sherpa_g2p`].
+#[cfg(feature = "number-normalizers")]
+pub mod number_norm;
 #[cfg(feature = "omnivoice-local")]
 pub mod omnivoice_model_source;
 pub mod pronunciation;
@@ -154,7 +158,10 @@ mod sapi_engine;
 pub mod sherpa_catalog;
 #[cfg(feature = "sherpaonnx")]
 pub mod sherpa_convention;
-#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+#[cfg(any(
+    feature = "number-normalizers",
+    all(feature = "sherpaonnx", feature = "sherpa-g2p")
+))]
 pub mod sherpa_g2p;
 #[cfg(feature = "sherpaonnx")]
 pub mod sherpa_lang;

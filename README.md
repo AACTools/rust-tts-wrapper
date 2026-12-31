@@ -80,7 +80,8 @@ All six suites (including Python) run in CI on every push
 `system` `sapi` `avsynth` — OS voices · `cloud` — 22 providers ·
 `sherpaonnx` `sherpa-g2p` `qwen3-local` `omnivoice-local` `floravox` `pocket-timing`
 — offline engines · `cloning` — voice banking · `display_names` — ICU
-locale names. Details in the [engines doc](docs/engines.md); local
+locale names · `number-normalizers` — digits → words in 35+ languages
+for character-reading engines. Details in the [engines doc](docs/engines.md); local
 GGML engines need their C++ runtime built first
 ([`scripts/dev-stubs/`](scripts/dev-stubs/) has dev stubs).
 

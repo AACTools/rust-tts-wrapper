@@ -481,6 +481,18 @@ machinery in `local_models::install` (`fetch_or_reuse`,
 for the eSpeak NG data directory. The engine's own docs carry its
 licence notes; the wrapper ships none of its code or data.
 
+**Number expansion for character-reading engines** (feature
+`number-normalizers`). The per-language normalizers behind the sherpa
+G2P path — digits → words in 35+ languages (`"42"` → `"zweiundvierzig"`,
+`"quarante-deux"`, …) — compile on their own, without the bundle loader,
+the FST crate or any data download. An engine whose front end would
+articulate raw digits one by one (an MMS character vocabulary, say) calls
+`number_norm::normalize_digits_in_text(text, lang)` before its own text
+pipeline; a `<say-as interpret-as="cardinal">` on a non-English voice
+expands the same way instead of through the English-only table above.
+Unhandled numerics come back through a drop count, never expanded in the
+wrong language; a language without rules gets the identity.
+
 ### floravox
 
 [floravox](https://github.com/AACTools/floravox) (Apache-2.0 OR MIT,

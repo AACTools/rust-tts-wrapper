@@ -28,27 +28,40 @@
 //! mmap'd (~0 resident), and the Phonetisaurus WFST (~50 MB for deu)
 //! opens LAZILY on the first dictionary miss.
 
+// The bundle G2P (dictionary + Phonetisaurus WFST + vocabulary ladder) needs
+// sherpa-onnx's lexicon machinery and the voicegarden bundles; the
+// per-language number normalizers below need neither and compile on their
+// own under the `number-normalizers` feature.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use std::path::{Path, PathBuf};
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use std::sync::OnceLock;
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use floravox_g2p_fst::{
     ChainedFallback, LexiconPhonemizer, MmapLexicon, OovFallback, PhonetisaurusG2p, RuleFallback,
     TokenPhonemizer,
 };
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use unicode_normalization::UnicodeNormalization as _;
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use crate::sherpa_lang::Archive;
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use crate::sherpa_lexicon::{read_tokens_txt_public, VocabPhonemeMap};
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 use voicegarden_lexicons::{LexiconArchive, Manifest};
 
 /// The WFST, opened on the first dictionary miss. Opening it eagerly
 /// would put ~50 MB resident on every voice load for the many
 /// utterances that never meet an OOV word.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 struct LazyWfst {
     path: PathBuf,
     state: OnceLock<WfstState>,
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 enum WfstState {
     Loaded(PhonetisaurusG2p),
     /// open failed (damaged/missing fst): fall through to the rule
@@ -56,6 +69,7 @@ enum WfstState {
     Failed(RuleFallback),
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl LazyWfst {
     fn new(path: PathBuf) -> Self {
         Self {
@@ -65,6 +79,7 @@ impl LazyWfst {
     }
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl OovFallback for LazyWfst {
     fn fallback(&mut self, word: &str) -> Vec<String> {
         if self.state.get().is_none() {
@@ -86,6 +101,7 @@ impl OovFallback for LazyWfst {
 /// The front-end for one (model, bundle) pair: the phonemizer chain
 /// plus the Phase 2 vocabulary mapper. Build once per engine, reuse
 /// across utterances (the word cache makes repeats hash lookups).
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub struct G2pFrontend {
     chain: Box<dyn floravox_g2p_fst::TokenPhonemizer + Send>,
     mapper: VocabPhonemeMap,
@@ -94,6 +110,7 @@ pub struct G2pFrontend {
 
 /// Why a front-end could not be built for a model. One-line reasons;
 /// the engine logs each once and falls back to the plain-text path.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub enum FrontendError {
     /// the model vocabulary contains multi-character tokens the
     /// codepoint path cannot address (sherpa maps one codepoint → one
@@ -103,12 +120,14 @@ pub enum FrontendError {
     Open(String),
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl std::fmt::Debug for FrontendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self}")
     }
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl std::fmt::Display for FrontendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -123,6 +142,7 @@ impl std::fmt::Display for FrontendError {
 }
 
 /// Word-level outcome of phonemizing one utterance.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub struct PhonemizeResult {
     /// One codepoint vector per sentence (the bare phoneme stream;
     /// sherpa adds BOS/EOS/pad). Empty when every word was dropped —
@@ -188,8 +208,10 @@ impl LangNormalizer for IdentityNormalizer {
 /// reusing the text-path expansion in `sherpa_lexicon`. A core
 /// with no digit run, or only out-of-scale runs, is unhandled
 /// (`None` → token drops with count, as everywhere).
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 struct ChineseNormalizer;
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl LangNormalizer for ChineseNormalizer {
     fn lang(&self) -> &'static str {
         "zh"
@@ -255,7 +277,12 @@ pub fn normalizer_for(lang: &str) -> Box<dyn LangNormalizer> {
         "sw" => Box::new(SwahiliNormalizer),
         // audit batch (#218): published bundles rowed unvalidated;
         // number rules land with the rows — digits no longer drop.
+        #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
         "zh" | "cmn" | "zho" | "yue" => Box::new(ChineseNormalizer),
+        // without sherpa-onnx's lexicon module the hanzi expansion is not
+        // linked: identity (digit tokens drop with a count)
+        #[cfg(not(all(feature = "sherpaonnx", feature = "sherpa-g2p")))]
+        "zh" | "cmn" | "zho" | "yue" => Box::new(IdentityNormalizer),
         "ku" => Box::new(KurdishNormalizer),
         "tn" => Box::new(TswanaNormalizer),
         "vi" => Box::new(VietnameseNormalizer),
@@ -1432,6 +1459,7 @@ fn primary_subtag(lang_code: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 impl G2pFrontend {
     /// Build from a provisioned bundle directory (`<key>.fst` +
     /// `<key>.pho` + optional `phonetisaurus.fst`) and the model's
@@ -1628,6 +1656,7 @@ impl G2pFrontend {
 /// `-3度` as 三度）, so zh-bundle text is expanded whole-text first
 /// (shared `expand_cjk_number_runs`), where `%`/`-` survive.
 /// Other bundles return the text untouched.
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub(crate) fn preexpand_for_bundle<'a>(
     bundle_key: &str,
     text: &'a str,
@@ -1637,6 +1666,19 @@ pub(crate) fn preexpand_for_bundle<'a>(
     } else {
         std::borrow::Cow::Borrowed(text)
     }
+}
+
+/// A CJK ideograph (the range `sherpa_lexicon::is_cjk_char` tests).
+fn is_cjk_char(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// Strip edge punctuation from a token, returning the alphanumeric core
+/// (the trim floravox's `word_core` applies; local so the normalizers
+/// need no G2P crate).
+fn word_core(token: &str) -> Option<&str> {
+    let core: &str = token.trim_matches(|c: char| !c.is_alphanumeric());
+    (!core.is_empty()).then_some(core)
 }
 
 /// Token lookup parts for one whitespace token under `norm`:
@@ -1649,7 +1691,7 @@ pub(crate) fn preexpand_for_bundle<'a>(
 /// dictionary hit as fallback).
 #[must_use]
 pub fn token_parts_with(norm: &dyn LangNormalizer, token: &str) -> Option<Vec<String>> {
-    let core = floravox_g2p_fst::word_core(token).unwrap_or_default();
+    let core = word_core(token).unwrap_or_default();
     if core.chars().any(|c| c.is_ascii_digit()) {
         let expanded = norm.normalize_numeric(core)?;
         Some(
@@ -1668,13 +1710,13 @@ pub fn token_parts_with(norm: &dyn LangNormalizer, token: &str) -> Option<Vec<St
 /// text has no word spaces, #231), then hyphen-split each part.
 /// Non-CJK tokens keep the plain hyphen behaviour.
 fn split_cjk_and_hyphen(token: &str) -> Vec<String> {
-    if !token.chars().any(crate::sherpa_lexicon::is_cjk_char) {
+    if !token.chars().any(is_cjk_char) {
         return split_hyphenated(token);
     }
     let mut parts: Vec<String> = Vec::new();
     let mut cur = String::new();
     for c in token.chars() {
-        if crate::sherpa_lexicon::is_cjk_char(c) {
+        if is_cjk_char(c) {
             if !cur.is_empty() {
                 parts.push(std::mem::take(&mut cur));
             }
@@ -1765,6 +1807,7 @@ pub fn normalize_digits_in_text(text: &str, lang: &str) -> (String, usize) {
 /// looking THAT up raw miscounts a dictionary hit as fallback
 /// (Mac-team review #3).
 #[must_use]
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub fn lookup_key(part: &str) -> Option<String> {
     let nfc: String = part.nfc().collect();
     floravox_g2p_fst::word_core(&nfc).map(str::to_string)
@@ -7072,6 +7115,7 @@ batch1_normalizer!(
 /// # Errors
 /// A one-line message (network, checksum, manifest); the engine logs
 /// it once and retries on a later utterance (throttled).
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub fn provision_bundle(archive: Archive, key: &str) -> Result<PathBuf, String> {
     let cache = crate::sherpa_lexicon::lexicon_cache_dir();
     let manifest_name = match archive {
@@ -7092,6 +7136,7 @@ pub fn provision_bundle(archive: Archive, key: &str) -> Result<PathBuf, String> 
 /// with NO network access? (The catalogue's offline-readiness check —
 /// #106. Shares the exact cache-hit logic `provision_from` uses.)
 #[cfg(feature = "sherpaonnx")]
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 pub(crate) fn bundle_cached(archive: Archive, key: &str) -> bool {
     let cache = crate::sherpa_lexicon::lexicon_cache_dir();
     let manifest_name = match archive {
@@ -7105,6 +7150,7 @@ pub(crate) fn bundle_cached(archive: Archive, key: &str) -> bool {
 /// cache-hit predicate of [`provision_bundle`], factored out so the
 /// catalogue can consult it offline).
 #[cfg(feature = "sherpaonnx")]
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 fn cached_bundle_dir(cache: &Path, manifest_name: &str, key: &str) -> Option<PathBuf> {
     let dir = cache.join(key);
     let stamp = std::fs::read_to_string(dir.join(".sha256")).ok()?;
@@ -7122,6 +7168,7 @@ fn cached_bundle_dir(cache: &Path, manifest_name: &str, key: &str) -> Option<Pat
         .then_some(dir)
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 fn provision_from(
     cache: &Path,
     manifest_name: &str,
@@ -7158,6 +7205,7 @@ fn provision_from(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn preexpand_for_bundle_only_expands_zh() {
         // percent + leading minus survive whole-text expansion
@@ -7169,8 +7217,10 @@ mod tests {
     }
 
     use super::*;
+    #[allow(unused_imports)] // only the bundle-G2P fixtures write files
     use std::fmt::Write as _;
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// A mini offline bundle: two dictionary rows via LexiconWriter,
     /// no WFST (so OOV falls through to the rule fallback and mostly
     /// drops — deterministic for tests).
@@ -7186,6 +7236,7 @@ mod tests {
             .expect("write mini lexicon");
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// A thorsten-like vocabulary: single-char symbols, all the
     /// punctuation/pause tokens the contract needs, a space token.
     fn mini_tokens(dir: &Path) -> PathBuf {
@@ -7235,6 +7286,7 @@ mod tests {
         assert!(digits_to_german("x1").is_none());
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn numeric_sentences_survive_splitting_and_expansion() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7275,6 +7327,7 @@ mod tests {
         assert_eq!(split_sentences("").len(), 0);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn frontend_phonemizes_dictionary_words_with_spaces_and_pauses() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7299,6 +7352,7 @@ mod tests {
         assert_eq!(r.sentences[0], r.sentences[1]); // same word, same mapping
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn frontend_drops_unmappable_words_and_counts_them() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7319,6 +7373,7 @@ mod tests {
         assert_eq!(r.dropped, 1);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn frontend_expands_digit_tokens_with_attached_punctuation() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7352,6 +7407,7 @@ mod tests {
         assert!(sentence.ends_with('.'), "pause token survives: {sentence}");
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn frontend_nfc_normalizes_input() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7374,6 +7430,7 @@ mod tests {
         assert_eq!(sentence, "ʃe\u{02D0}n");
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn multi_char_vocabulary_refuses_the_model() {
         let dir = tempfile::tempdir().unwrap().keep();
@@ -7427,6 +7484,7 @@ mod tests {
         assert_eq!(d("007"), "sieben");
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     /// #125 phoneme overrides at the G2P seam: an active file's IPA
     /// for a word bypasses the dictionary/fallback chain, mapping
@@ -7481,6 +7539,7 @@ mod tests {
         let _ = &dir; // keep the tempdir for the assertion lifetime
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// Loop-review catch: the override lookup must fire on
     /// punctuation-attached tokens ("Botox," / "(botox)") — the
     /// dictionary path strips edges via word_core and the override
@@ -7511,6 +7570,7 @@ mod tests {
         crate::pronunciation::set_file(None);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// dot-separated IPA and empty runs (the issue's
     /// /ˈboʊ.tɑːks/ shape) split the same as spaces.
     #[test]
@@ -7528,6 +7588,7 @@ mod tests {
         crate::pronunciation::set_file(None);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     fn phonemize_drops_unhandled_numerics_and_expands_suffix_forms() {
         let dir = tempfile::tempdir().unwrap().keep();
         // the mini dictionary gains the suffix-expanded word
@@ -7573,6 +7634,7 @@ mod tests {
         assert_eq!(r.sentences.len(), 1);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn provisioning_opens_the_archive_only_on_a_cache_miss() {
         let cache = tempfile::tempdir().unwrap();
@@ -7611,6 +7673,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// #123: the cache split the Windows team hit. With `HOME`
     /// unset (the Windows convention — `USERPROFILE` carries the
     /// home dir), the crate's `default_cache_dir()` fell back to a
@@ -7663,6 +7726,7 @@ mod tests {
         let _ = profile;
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     /// #112: crate 0.3.0's `entry()` ran the bcp47 prefix heuristic
     /// in the same pass as exact matching, so an `en-GB` request
     /// resolved to the earlier `en` row — and the exact-id guard in
@@ -7725,12 +7789,14 @@ mod tests {
     //   SHERPA_TEST_DEU_DIR=.../voicegarden/lexicons/deu \
     //   cargo test --features sherpaonnx,sherpa-g2p --lib sherpa_g2p -- --ignored
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     fn env_val(var: &str) -> Option<PathBuf> {
         std::env::var_os(var)
             .map(PathBuf::from)
             .filter(|p| p.exists())
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     #[ignore = "needs the real thorsten tokens.txt + deu bundle dir (SHERPA_TEST_THORSTEN_TOKENS, SHERPA_TEST_DEU_DIR)"]
     fn real_bundle_phonemizes_a_german_sentence() {
@@ -7760,6 +7826,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     #[ignore = "needs the real thorsten tokens.txt + deu bundle dir (SHERPA_TEST_THORSTEN_TOKENS, SHERPA_TEST_DEU_DIR)"]
     fn real_bundle_pre_synthesis_phone_assertions() {
@@ -7833,6 +7900,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     #[ignore = "needs the real deu bundle dir (SHERPA_TEST_DEU_DIR)"]
     fn real_bundle_oov_word_goes_through_the_wfst() {
@@ -7851,6 +7919,7 @@ mod tests {
         assert_eq!(r.sentences.len(), 1);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn identity_normalizer_drops_digits_with_a_count() {
         // a French-shaped bundle (no fr normalizer yet): digit tokens
@@ -7912,9 +7981,15 @@ mod tests {
         assert_eq!(normalizer_for("guj").lang(), "gu", "corpus-tag guj routes");
         // Chinese written numerals (#231): all CJK primaries route
         // to the hanzi normalizer
-        assert_eq!(normalizer_for("zh").lang(), "zh");
-        assert_eq!(normalizer_for("cmn").lang(), "zh");
-        assert_eq!(normalizer_for("yue").lang(), "zh");
+        // (the hanzi expansion lives in sherpa_lexicon: with only the
+        // `number-normalizers` feature the CJK primaries route to identity)
+        if cfg!(all(feature = "sherpaonnx", feature = "sherpa-g2p")) {
+            assert_eq!(normalizer_for("zh").lang(), "zh");
+            assert_eq!(normalizer_for("cmn").lang(), "zh");
+            assert_eq!(normalizer_for("yue").lang(), "zh");
+        } else {
+            assert_eq!(normalizer_for("zh").lang(), "");
+        }
         assert_eq!(normalizer_for("zz").lang(), "", "unhandled → identity");
         assert!(normalizer_for("zz").normalize_numeric("42").is_none());
     }
@@ -8536,6 +8611,7 @@ mod tests {
         assert_eq!(dropped, 1);
     }
 
+    #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
     #[test]
     fn hyphenated_tokens_split_for_dictionary_lookup() {
         // typed compound — no lexicon carries hyphenated entries
@@ -8602,6 +8678,7 @@ mod tests {
     }
 }
 
+#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 #[test]
 fn batch1_digit_normalizers() {
     // Catalan: vint-i-un range, quaranta-dos, coma decimals

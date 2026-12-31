@@ -161,6 +161,7 @@ See `examples/timeline-demo.rs` for the full highlighting pattern.
 | `pocket-timing` | Kyutai pocket-tts (attention-measured timings) |
 | `cloning` | voice banking / enrollment tooling |
 | `display_names` | ICU locale display names |
+| `number-normalizers` | digits → words in 35+ languages (`number_norm::normalizer_for`), pure std: for engines whose front end reads raw characters |
 
 Cross-platform default: `cargo build --no-default-features --features
 system,cloud` (Linux) / `sapi,cloud` (Windows) / `avsynth,cloud` (macOS).
