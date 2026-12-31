@@ -7,7 +7,7 @@
 //! [`inventory::submit!`], and every surface picks it up:
 //!
 //! * [`crate::factory::engine_list`] derives the
-//!   [`EngineDescriptor`](crate::types::EngineDescriptor) from it.
+//!   [`types::EngineDescriptor`](crate::types::EngineDescriptor) from it.
 //! * [`crate::factory::create_engine`] calls
 //!   [`EngineRegistration::create`] for its id.
 //! * [`crate::engine_schema::engine_setup_schemas`] builds the
