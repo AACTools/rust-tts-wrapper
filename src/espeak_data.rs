@@ -48,7 +48,8 @@ const DATA_DIR_NAME: &str = "espeak-ng-data";
 /// data-container root rejects the `.voicegarden` dot-directory on
 /// hardware, so `Library/Caches/voicegarden-lexicons` is the default
 /// there, and both features must agree on one cache root.)
-pub(crate) fn lexicon_cache_dir() -> PathBuf {
+#[must_use]
+pub fn lexicon_cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("VOICEGARDEN_LEXICON_DIR") {
         return PathBuf::from(dir);
     }
@@ -70,9 +71,34 @@ pub(crate) fn lexicon_cache_dir() -> PathBuf {
 
 /// The provisioned base-data dir, when present and shaped like a
 /// data directory (has `phondata`).
-pub(crate) fn provisioned_base_dir() -> Option<PathBuf> {
+#[must_use]
+pub fn provisioned_base_dir() -> Option<PathBuf> {
     let dir = lexicon_cache_dir().join(DATA_DIR_NAME);
     dir.join("phondata").is_file().then_some(dir)
+}
+
+/// Resolve the eSpeak NG data directory to load.
+///
+/// Precedence: an explicit `explicit` path, then the `ESPEAK_DATA_PATH`
+/// environment override honoured by the `espeak-ng` crate, then the
+/// base data provisioned by [`provision_base_data`], then the
+/// `espeak-ng` crate's default search. If the chosen path contains an
+/// `espeak-ng-data/` subdirectory instead of `lang/`, the subdirectory
+/// is used.
+#[must_use]
+pub fn resolve_data_dir(explicit: Option<&Path>) -> PathBuf {
+    let mut dir = if let Some(path) = explicit {
+        path.to_path_buf()
+    } else if std::env::var_os("ESPEAK_DATA_PATH").is_some() {
+        PathBuf::from(espeak_ng::translate::default_data_dir())
+    } else {
+        provisioned_base_dir()
+            .unwrap_or_else(|| PathBuf::from(espeak_ng::translate::default_data_dir()))
+    };
+    if !dir.join("lang").is_dir() && dir.join("espeak-ng-data/lang").is_dir() {
+        dir.push("espeak-ng-data");
+    }
+    dir
 }
 
 fn noop_progress(_: f64, _: &str) {}
@@ -655,7 +681,7 @@ fn compile_lexicon_dict(
 /// VFS ahead of the base data at `data_dir`. Cheap after the first
 /// call per language; failures log once and leave synthesis on the
 /// upstream dictionary.
-pub(crate) fn ensure_lexicon_dict_overlay(data_dir: &Path, voice_language: &str) {
+pub fn ensure_lexicon_dict_overlay(data_dir: &Path, voice_language: &str) {
     let code = primary_subtag(voice_language);
     if !safe_token(&code) {
         return; // unusable as a dict code / path component: no overlay

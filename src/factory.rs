@@ -238,7 +238,7 @@ fn create_engine_inner(
                     .get("dataPath")
                     .filter(|path| !path.is_empty())
                     .map(std::path::PathBuf::from);
-                return crate::espeak_engine::EspeakEngine::new(data_path)
+                return crate::espeak_engine::EspeakEngine::new(data_path.as_deref())
                     .map(|engine| Arc::new(engine) as Arc<dyn TtsEngine>)
                     .map_err(|error| EngineSetupError::not_available(engine_id, &error.0));
             }
@@ -466,6 +466,11 @@ fn create_engine_inner(
             }
         }
         _ => {}
+    }
+
+    // Downstream crate registrations (registry::EngineRegistration).
+    if let Some(registration) = crate::registry::find(engine_id) {
+        return (registration.create)(credentials_json);
     }
 
     // Cloud catch-all. If the cloud feature is on we delegate; otherwise the
@@ -729,6 +734,9 @@ pub fn engine_list() -> Vec<EngineDescriptor> {
             });
         }
     }
+
+    // Engines registered by downstream crates.
+    engines.extend(crate::registry::descriptors());
 
     engines
 }

@@ -606,7 +606,12 @@ fn catalogue_entry(id: &str) -> Option<(Vec<SetupField>, EngineCapabilityInfo)> 
             EngineCapabilityInfo::new(true, false, true, false, false, false, true, true)
                 .note("Static voice catalog: voice listing does not verify the key"),
         )),
-        _ => None,
+        _ => crate::registry::find(id).map(|registration| {
+            (
+                registration.schema.to_fields(),
+                registration.schema.to_capabilities(),
+            )
+        }),
     }
 }
 
@@ -667,7 +672,9 @@ fn required_any_groups(engine_id: &str) -> Vec<Vec<String>> {
         // GH #68: a Google setup is complete with EITHER an inline key
         // or a key file (DotNetTtsWrapper GoogleCredentials migration).
         "google" => vec![vec!["apiKey".into(), "keyFilePath".into()]],
-        _ => Vec::new(),
+        _ => crate::registry::find(engine_id).map_or_else(Vec::new, |registration| {
+            registration.schema.to_required_any()
+        }),
     }
 }
 
@@ -692,11 +699,16 @@ pub fn first_missing_required_field(
         return Some(field.key.clone());
     }
     for group in required_any_groups(engine_id) {
+        // Empty groups carry no requirement; ignore them rather than
+        // indexing into them (an external registration can declare one).
+        let Some(first) = group.first() else {
+            continue;
+        };
         let satisfied = group
             .iter()
             .any(|key| credentials.get(key).is_some_and(|v| !v.is_empty()));
         if !satisfied {
-            return Some(group[0].clone());
+            return Some(first.clone());
         }
     }
     None

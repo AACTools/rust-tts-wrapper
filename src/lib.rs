@@ -117,7 +117,7 @@ pub mod error_codes;
         target_os = "android"
     )
 ))]
-mod espeak_data;
+pub mod espeak_data;
 #[cfg(all(
     feature = "espeak-ng",
     any(
@@ -143,17 +143,25 @@ mod googletrans_engine;
 /// compiled — with no local engine features the catalogue is simply
 /// empty (the FFI symbols exist for ABI stability regardless).
 pub mod local_models;
+/// Per-language number normalizers on their own (feature
+/// `number-normalizers`): the pure part of [`sherpa_g2p`].
+#[cfg(feature = "number-normalizers")]
+pub mod number_norm;
 #[cfg(feature = "omnivoice-local")]
 pub mod omnivoice_model_source;
 pub mod pronunciation;
 pub mod pronunciation_mw;
+pub mod registry;
 #[cfg(all(feature = "sapi", target_os = "windows"))]
 mod sapi_engine;
 #[cfg(feature = "sherpaonnx")]
 pub mod sherpa_catalog;
 #[cfg(feature = "sherpaonnx")]
 pub mod sherpa_convention;
-#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
+#[cfg(any(
+    feature = "number-normalizers",
+    all(feature = "sherpaonnx", feature = "sherpa-g2p")
+))]
 pub mod sherpa_g2p;
 #[cfg(feature = "sherpaonnx")]
 pub mod sherpa_lang;
@@ -194,6 +202,12 @@ pub mod pocket;
 // Re-exports for user-friendly API
 pub use engine::TtsEngine;
 pub use factory::create_engine;
+/// Re-export of the `inventory` crate used by [`registry::EngineRegistration`].
+///
+/// External engine crates submit registrations through
+/// `rust_tts_wrapper::inventory::submit!` and do not need their own
+/// `inventory` dependency.
+pub use inventory;
 #[cfg(feature = "sherpaonnx")]
 pub use sherpaonnx_engine::SherpaOnnxEngine;
 
