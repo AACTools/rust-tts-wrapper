@@ -8678,7 +8678,6 @@ mod tests {
     }
 }
 
-#[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 #[test]
 fn batch1_digit_normalizers() {
     // Catalan: vint-i-un range, quaranta-dos, coma decimals

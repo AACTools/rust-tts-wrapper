@@ -699,11 +699,16 @@ pub fn first_missing_required_field(
         return Some(field.key.clone());
     }
     for group in required_any_groups(engine_id) {
+        // Empty groups carry no requirement; ignore them rather than
+        // indexing into them (an external registration can declare one).
+        let Some(first) = group.first() else {
+            continue;
+        };
         let satisfied = group
             .iter()
             .any(|key| credentials.get(key).is_some_and(|v| !v.is_empty()));
         if !satisfied {
-            return Some(group[0].clone());
+            return Some(first.clone());
         }
     }
     None

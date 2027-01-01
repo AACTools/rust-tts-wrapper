@@ -3,8 +3,9 @@
 //! The built-in engines are wired into [`crate::factory`],
 //! [`crate::engine_schema`], and [`crate::local_models`] by hand. An
 //! external crate that implements [`TtsEngine`] and/or [`ModelSource`]
-//! registers through one [`EngineRegistration`] value with
-//! [`inventory::submit!`], and every surface picks it up:
+//! registers through one [`EngineRegistration`] value with the
+//! re-exported `rust_tts_wrapper::inventory::submit!`, and every surface
+//! picks it up:
 //!
 //! * [`crate::factory::engine_list`] derives the
 //!   [`types::EngineDescriptor`](crate::types::EngineDescriptor) from it.
@@ -16,9 +17,25 @@
 //! * [`crate::local_models::sources`] includes
 //!   [`EngineRegistration::model_source`] when present.
 //!
-//! Because all four read the same value, the engine-schema guards and
-//! the factory reachability test apply to registered engines without
-//! any further wiring.
+//! Because all four read the same value, they stay consistent for a
+//! registered engine. The wrapper's own test binaries do not link
+//! downstream crates, though, so an external engine's schema and
+//! reachability are covered by its own tests; `tests/registry_seam.rs`
+//! exercises the seam end-to-end with a fake engine and source.
+//!
+//! # Linking and reserved ids
+//!
+//! The registering crate must actually be linked into the final binary.
+//! Cargo does not link a dependency that is never referenced, so add
+//! `use my_engine as _;` (or call into it) in the crate whose binary
+//! should include the engine. A separate `inventory` dependency is not
+//! needed: use the re-export `rust_tts_wrapper::inventory::submit!`.
+//!
+//! Ids owned by the wrapper — built-in engines and cloud providers —
+//! are reserved (see [`is_reserved_id`]). Registrations using a reserved
+//! id are ignored by every surface, so they cannot shadow a built-in or
+//! duplicate its descriptor. External registrations must use unique
+//! ids; if two external registrations share an id, [`all`] keeps one.
 //!
 //! Registration values are `static` (submitted through `inventory`),
 //! so their schema is described with `&'static` data in
@@ -51,12 +68,35 @@
 //! #     fn models_dir(&self) -> std::path::PathBuf { std::path::PathBuf::new() }
 //! #     fn voices(&self) -> Vec<rust_tts_wrapper::local_models::CatalogueVoice> { Vec::new() }
 //! # }
-//! # static MY_SOURCE: MySource = MySource;
+//! const FIELDS: &[SchemaField] = &[SchemaField::directory("modelPath", "Model folder").required()];
 //! const SCHEMA: EngineSchema = EngineSchema::new(true, false, true, true, false, true, false, true)
+//!     .fields(FIELDS)
+//!     .required_any(&[&["modelPath"]])
 //!     .note("example engine");
-//! const FIELDS: &[SchemaField] = &[SchemaField::text("modelPath", "Model path")];
-//! // (Use a const-held schema with fields when registering.)
-//! # let _ = (SCHEMA, FIELDS, &MY_SOURCE as &'static dyn ModelSource);
+//! static MY_SOURCE: MySource = MySource;
+//!
+//! rust_tts_wrapper::inventory::submit! {
+//!     EngineRegistration {
+//!         id: "example",
+//!         name: "Example engine",
+//!         needs_credentials: true,
+//!         credential_keys_json: r#"["modelPath"]"#,
+//!         schema: SCHEMA,
+//!         model_source: Some(&MY_SOURCE),
+//!         create: make_engine,
+//!     }
+//! }
+//!
+//! assert!(rust_tts_wrapper::registry::find("example").is_some());
+//! assert!(rust_tts_wrapper::factory::engine_list()
+//!     .iter()
+//!     .any(|descriptor| descriptor.id == "example"));
+//! assert!(rust_tts_wrapper::engine_schema::engine_setup_schemas()
+//!     .iter()
+//!     .any(|setup| setup.id == "example" && setup.fields.len() == 1));
+//! assert!(rust_tts_wrapper::local_models::sources()
+//!     .iter()
+//!     .any(|source| source.engine_id() == "example"));
 //! ```
 
 use crate::engine::TtsEngine;
@@ -226,6 +266,9 @@ pub struct EngineSchema {
     /// Backend limitations worth showing next to the controls.
     pub notes: Option<&'static str>,
     /// Either/or requirement groups (field-key names).
+    ///
+    /// Each group must be non-empty; empty groups are ignored by
+    /// [`Self::to_required_any`] and by required-field validation.
     pub required_any: &'static [&'static [&'static str]],
 }
 
@@ -310,10 +353,14 @@ impl EngineSchema {
     }
 
     /// Convert the either/or requirement groups into owned key lists.
+    ///
+    /// Empty groups are dropped: they would make no sense as a
+    /// requirement and would otherwise panic required-field validation.
     #[must_use]
     pub fn to_required_any(&self) -> Vec<Vec<String>> {
         self.required_any
             .iter()
+            .filter(|group| !group.is_empty())
             .map(|group| group.iter().map(|key| (*key).to_string()).collect())
             .collect()
     }
@@ -321,11 +368,15 @@ impl EngineSchema {
 
 /// One engine contributed by a downstream crate.
 ///
-/// Submit a `static` value with [`inventory::submit!`] (the expression
-/// must be const-evaluable, hence the `&'static` schema):
+/// Submit a `static` value with the re-exported
+/// `rust_tts_wrapper::inventory::submit!` (the expression must be
+/// const-evaluable, hence the `&'static` schema). The registering crate
+/// must be linked into the final binary; Cargo skips unreferenced
+/// dependencies, so add `use my_engine as _;` or call into it. The `id`
+/// must not be a reserved wrapper id (see [`is_reserved_id`]).
 ///
 /// ```ignore
-/// inventory::submit! {
+/// rust_tts_wrapper::inventory::submit! {
 ///     EngineRegistration {
 ///         id: "my-engine",
 ///         name: "My engine",
@@ -339,6 +390,9 @@ impl EngineSchema {
 /// ```
 pub struct EngineRegistration {
     /// Engine id (matches `create_engine` and `EngineRegistration::descriptor`).
+    ///
+    /// Must be unique and not a wrapper-reserved id; see
+    /// [`is_reserved_id`].
     pub id: &'static str,
     /// Human-readable engine name.
     pub name: &'static str,
@@ -369,24 +423,88 @@ impl EngineRegistration {
 
 inventory::collect!(EngineRegistration);
 
+/// Engine ids owned by this crate: built-in engines and cloud providers.
+///
+/// A downstream registration using one of these ids is ignored so it
+/// cannot shadow a built-in engine or duplicate its descriptor.
+const RESERVED_IDS: &[&str] = &[
+    // Built-in system / local engines.
+    "system",
+    "sapi",
+    "avsynth",
+    "googletrans",
+    "espeak-ng",
+    "sherpaonnx",
+    "qwen3-local",
+    "omnivoice-local",
+    "phonon",
+    "floravox",
+    "pocket",
+    // Cloud providers.
+    "openai",
+    "elevenlabs",
+    "azure",
+    "edge",
+    "google",
+    "gemini",
+    "qwen",
+    "polly",
+    "cartesia",
+    "deepgram",
+    "playht",
+    "fishaudio",
+    "hume",
+    "mistral",
+    "murf",
+    "resemble",
+    "unrealspeech",
+    "upliftai",
+    "watson",
+    "witai",
+    "xai",
+    "modelslab",
+];
+
+/// Whether `id` is reserved by a built-in or cloud engine of this crate.
+///
+/// Registrations using a reserved id are skipped by [`all`] and [`find`].
+#[must_use]
+pub fn is_reserved_id(id: &str) -> bool {
+    RESERVED_IDS.contains(&id)
+}
+
 /// Every registered external engine, sorted by id for a stable order.
+///
+/// Registrations using a wrapper-reserved id are skipped (see
+/// [`is_reserved_id`]), and if two external registrations share an id
+/// only one is kept.
 #[must_use]
 pub fn all() -> Vec<&'static EngineRegistration> {
-    let mut registrations: Vec<&'static EngineRegistration> =
-        inventory::iter::<EngineRegistration>.into_iter().collect();
+    let mut registrations: Vec<&'static EngineRegistration> = inventory::iter::<EngineRegistration>
+        .into_iter()
+        .filter(|registration| !is_reserved_id(registration.id))
+        .collect();
     registrations.sort_by_key(|registration| registration.id);
+    registrations.dedup_by_key(|registration| registration.id);
     registrations
 }
 
 /// Look up a registered engine by id.
+///
+/// Returns `None` for wrapper-reserved ids (see [`is_reserved_id`]).
 #[must_use]
 pub fn find(id: &str) -> Option<&'static EngineRegistration> {
+    if is_reserved_id(id) {
+        return None;
+    }
     inventory::iter::<EngineRegistration>
         .into_iter()
         .find(|registration| registration.id == id)
 }
 
 /// Descriptors for every registered engine, sorted by id.
+///
+/// Wrapper-reserved ids are excluded.
 #[must_use]
 pub fn descriptors() -> Vec<EngineDescriptor> {
     all()
@@ -396,10 +514,92 @@ pub fn descriptors() -> Vec<EngineDescriptor> {
 }
 
 /// Model sources declared by registered engines, sorted by engine id.
+///
+/// Wrapper-reserved ids are excluded.
 #[must_use]
 pub fn model_sources() -> Vec<&'static dyn ModelSource> {
     all()
         .into_iter()
         .filter_map(|registration| registration.model_source)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every engine this crate lists must be reserved so an external
+    /// registration cannot collide with it. Guards the reserved list
+    /// against new built-in/cloud engines.
+    #[test]
+    fn every_wrapper_engine_id_is_reserved() {
+        for descriptor in crate::factory::engine_list() {
+            assert!(
+                is_reserved_id(&descriptor.id),
+                "engine '{}' is listed by the wrapper but missing from RESERVED_IDS",
+                descriptor.id
+            );
+        }
+    }
+
+    /// Pin the documented reserved ids independent of which features
+    /// are enabled in this build (the list above only sees engines
+    /// compiled into the current feature set).
+    #[test]
+    fn reserved_ids_cover_all_builtin_and_cloud_engines() {
+        for id in [
+            // Built-in system / local engines.
+            "system",
+            "sapi",
+            "avsynth",
+            "googletrans",
+            "espeak-ng",
+            "sherpaonnx",
+            "qwen3-local",
+            "omnivoice-local",
+            "phonon",
+            "floravox",
+            "pocket",
+            // Cloud providers.
+            "openai",
+            "elevenlabs",
+            "azure",
+            "edge",
+            "google",
+            "gemini",
+            "qwen",
+            "polly",
+            "cartesia",
+            "deepgram",
+            "playht",
+            "fishaudio",
+            "hume",
+            "mistral",
+            "murf",
+            "resemble",
+            "unrealspeech",
+            "upliftai",
+            "watson",
+            "witai",
+            "xai",
+            "modelslab",
+        ] {
+            assert!(
+                is_reserved_id(id),
+                "wrapper engine id '{id}' is missing from RESERVED_IDS"
+            );
+        }
+        assert!(!is_reserved_id("my-engine"));
+    }
+
+    #[test]
+    fn to_required_any_drops_empty_groups() {
+        const SCHEMA: EngineSchema =
+            EngineSchema::new(true, false, true, true, false, true, false, true)
+                .required_any(&[&[], &["keyA", "keyB"]]);
+        assert_eq!(
+            SCHEMA.to_required_any(),
+            vec![vec!["keyA".to_string(), "keyB".to_string()]]
+        );
+    }
 }

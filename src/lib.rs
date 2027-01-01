@@ -202,6 +202,12 @@ pub mod pocket;
 // Re-exports for user-friendly API
 pub use engine::TtsEngine;
 pub use factory::create_engine;
+/// Re-export of the `inventory` crate used by [`registry::EngineRegistration`].
+///
+/// External engine crates submit registrations through
+/// `rust_tts_wrapper::inventory::submit!` and do not need their own
+/// `inventory` dependency.
+pub use inventory;
 #[cfg(feature = "sherpaonnx")]
 pub use sherpaonnx_engine::SherpaOnnxEngine;
 

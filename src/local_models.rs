@@ -436,9 +436,8 @@ pub fn find_source(
 
 // ──────────────────────────────────────────────────────────────────
 // Install machinery (shared by every ModelSource). Gated on the
-// engines that pull the tooling deps (Phase 1: sherpaonnx +
-// floravox); when omnivoice/qwen3 sources arrive they join this gate
-// via a shared internal feature.
+// `installer` feature, which every local engine feature enables and
+// external engine crates can enable on its own.
 // ──────────────────────────────────────────────────────────────────
 
 /// Shared local-model install machinery (feature `installer`).
@@ -1271,25 +1270,13 @@ mod tests {
     }
 
     // ── gated redirect auth (#186) ──
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     type Seen = std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>;
 
     /// Serve two requests on `listener`: the first answers a 307 to
     /// `location`, the second 200 "hello". Returns the thread and the
     /// Authorization header seen on each request.
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn spawn_redirect_server(
         listener: std::net::TcpListener,
         location: String,
@@ -1333,13 +1320,7 @@ mod tests {
 
     /// GET `url` with the token-carrying agent; returns the body and the
     /// two recorded Authorization headers.
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn redirect_probe(
         location: impl FnOnce(u16) -> String,
     ) -> (String, Option<String>, Option<String>) {
@@ -1365,13 +1346,7 @@ mod tests {
     /// /resolve -> /api/resolve-cache) so a gated download can
     /// authenticate at the second hop.
     #[test]
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn bearer_token_follows_a_same_host_redirect() {
         let (body, first, second) = redirect_probe(|_| "/next".to_string());
         assert_eq!(body, "hello");
@@ -1387,13 +1362,7 @@ mod tests {
     /// must not receive one). `localhost` and `127.0.0.1` are the same
     /// server but different hosts to ureq.
     #[test]
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn bearer_token_is_stripped_across_hosts() {
         // The redirect names `localhost` while the request went to
         // `127.0.0.1`: the same server, a different host to ureq.
@@ -1404,22 +1373,10 @@ mod tests {
     }
 
     // ── a complete part file is accepted (#194 review) ──
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     struct NoFetch;
 
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     impl install::HttpFetch for NoFetch {
         fn get_range(
             &self,
@@ -1435,13 +1392,7 @@ mod tests {
     /// byte and the rename) is accepted without a request. Requesting a
     /// range beyond the end would 416 forever and wedge the install.
     #[test]
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn fetch_verified_accepts_a_complete_part_without_a_request() {
         use sha2::Digest as _;
         let body = [b'a'; 2048];
@@ -1462,23 +1413,11 @@ mod tests {
     }
 
     // ── interrupted-install reuse (#192) ──
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     #[derive(Default)]
     struct CountingFetch(std::sync::atomic::AtomicUsize);
 
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     impl install::HttpFetch for CountingFetch {
         fn get_range(
             &self,
@@ -1498,13 +1437,7 @@ mod tests {
     /// completed: a verified staging file is kept (zero fetches), a
     /// corrupt one is replaced, and an absent one is fetched.
     #[test]
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn fetch_or_reuse_skips_verified_staging_files() {
         use sha2::Digest as _;
         let sha = {
@@ -1571,13 +1504,7 @@ mod tests {
     /// The FETCHER (not just the agent) keeps the token across the
     /// same-host redirect: this is the actual gated download path.
     #[test]
-    #[cfg(any(
-        feature = "sherpaonnx",
-        feature = "floravox",
-        feature = "omnivoice-local",
-        feature = "phonon",
-        feature = "qwen3-local"
-    ))]
+    #[cfg(feature = "installer")]
     fn bearer_fetcher_follows_a_same_host_redirect() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
@@ -1603,7 +1530,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "sherpaonnx"))]
+#[cfg(all(test, feature = "installer"))]
 mod install_tests {
     use super::install::*;
     use super::Availability;

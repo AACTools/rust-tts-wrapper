@@ -448,13 +448,13 @@ An engine that lives outside this crate — because it should not be a
 dependency of the wrapper, or to keep a licence boundary — registers
 itself at link time instead of getting a `match` arm here. The crate
 implements `TtsEngine` and (for downloadable voices) `ModelSource`,
-then submits one `registry::EngineRegistration` through
-`inventory::submit!`:
+then submits one `registry::EngineRegistration` through the wrapper's
+re-exported `inventory` crate:
 
 ```rust,ignore
 use rust_tts_wrapper::registry::{EngineRegistration, EngineSchema, SchemaField};
 
-inventory::submit! {
+rust_tts_wrapper::inventory::submit! {
     EngineRegistration {
         id: "my-engine",
         name: "My engine",
@@ -468,18 +468,42 @@ inventory::submit! {
 }
 ```
 
-Linking that crate is all the wiring there is. Because every wrapper
-surface reads the same value, a registered engine appears in
-`engine_list()` and `engine_setup_schemas()` (flags, notes and setup
-fields become its `EngineCapabilityInfo`), `create_engine(id, json)`
-builds it, and `local_models::sources()` lists its `ModelSource` — the
-same reachability and schema guards the built-in engines pass apply to
-it. Downstream `ModelSource` implementations reuse the public install
+The engine crate does not need its own `inventory` dependency, but it
+must actually be linked into the final binary. Cargo does not link a
+dependency that is never referenced, so add `use my_engine as _;` (or
+call into it) in the crate whose binary should include the engine.
+
+Once linked, a registered engine appears in `engine_list()` and
+`engine_setup_schemas()` (flags, notes and setup fields become its
+`EngineCapabilityInfo`), `create_engine(id, json)` builds it, and
+`local_models::sources()` lists its `ModelSource` — all four surfaces
+read the same value. The wrapper's own test binaries do not link
+downstream crates, so an external engine's schema and reachability
+belong in its own tests; this repository's `tests/registry_seam.rs`
+exercises the seam end-to-end with a fake engine and source.
+
+IDs owned by the wrapper are reserved: built-in engines (`system`,
+`sapi`, `avsynth`, `googletrans`, `espeak-ng`, `sherpaonnx`,
+`qwen3-local`, `omnivoice-local`, `phonon`, `floravox`, `pocket`) and
+the cloud providers (`openai`, `elevenlabs`, `azure`, `edge`, `google`,
+`gemini`, `qwen`, `polly`, `cartesia`, `deepgram`, `playht`,
+`fishaudio`, `hume`, `mistral`, `murf`, `resemble`, `unrealspeech`,
+`upliftai`, `watson`, `witai`, `xai`, `modelslab`; see
+`registry::is_reserved_id`). A registration using a reserved id is
+ignored by every surface, so it cannot shadow or duplicate a wrapper
+engine. Use a unique external id; if two external registrations share
+one, `registry::all()` keeps a single registration.
+
+Downstream `ModelSource` implementations reuse the public install
 machinery in `local_models::install` (`fetch_or_reuse`,
 `preflight_disk`, `with_install_lock`, `atomic_swap`,
-`InstallManifest`, `UreqFetcher`), and `espeak_data::resolve_data_dir`
-for the eSpeak NG data directory. The engine's own docs carry its
-licence notes; the wrapper ships none of its code or data.
+`InstallManifest`, `UreqFetcher`) — available with the `installer`
+feature, enabled by the model-installing engines (`sherpaonnx`,
+`floravox`, `omnivoice-local`, `phonon`, `qwen3-local`) and by
+`espeak-ng` — and `espeak_data::resolve_data_dir` for the eSpeak NG
+data directory, which requires the `espeak-ng` feature on Linux, macOS,
+Windows, iOS or Android. The engine's own docs carry its licence notes;
+the wrapper ships none of its code or data.
 
 **Number expansion for character-reading engines** (feature
 `number-normalizers`). The per-language normalizers behind the sherpa

@@ -53,8 +53,9 @@ default = ["system", "cloud", "sherpaonnx", "display_names"]
 system = ["speech-dispatcher"]
 # Shared model-install tooling (ureq download with resume, tar.gz/bz2
 # extraction, sha256 verification, disk preflight, process install lock).
-# Enabled by every local engine and available to external engine crates
-# that register through `registry::EngineRegistration`.
+# Enabled by the model-installing local engines and espeak-ng, and
+# available to external engine crates that register through
+# `registry::EngineRegistration`.
 installer = [
   "dep:ureq", "dep:tar", "dep:bzip2-rs", "dep:flate2", "dep:fs2", "dep:sha2",
 ]

@@ -108,10 +108,15 @@ Every schema field key is also listed in the engine descriptor's
 
 Engines do not have to live in this crate. A downstream crate
 implements `TtsEngine` (and optionally `ModelSource`), submits one
-`registry::EngineRegistration` with `inventory::submit!`, and becomes
-reachable through the factory, the setup schema and the model catalogue
-as soon as it is linked — see `src/registry.rs` and "Engines from other
-crates" in [engines.md](engines.md).
+`registry::EngineRegistration` with the re-exported
+`rust_tts_wrapper::inventory::submit!`, and becomes reachable through
+the factory, the setup schema and the model catalogue once it is
+actually linked. Cargo does not link an unused dependency, so reference
+the crate in the final binary (for example `use my_engine as _;`); no
+separate `inventory` dependency is required. Wrapper-owned engine ids
+(built-ins and cloud providers) are reserved and skipped by the
+registry — see `registry::is_reserved_id`. See `src/registry.rs` and
+"Engines from other crates" in [engines.md](engines.md).
 
 ## Errors
 
@@ -161,6 +166,8 @@ See `examples/timeline-demo.rs` for the full highlighting pattern.
 | `pocket-timing` | Kyutai pocket-tts (attention-measured timings) |
 | `cloning` | voice banking / enrollment tooling |
 | `display_names` | ICU locale display names |
+| `espeak-ng` | native eSpeak NG (Linux/macOS/Windows/iOS/Android; library MIT OR Apache-2.0, voice data GPL-3.0-or-later loaded separately) |
+| `installer` | shared local-model install machinery (`local_models::install`: resumable downloads, archives, checksums, disk preflight, install lock); enabled by the model-installing engines and `espeak-ng` |
 | `number-normalizers` | digits → words in 35+ languages (`number_norm::normalizer_for`), pure std: for engines whose front end reads raw characters |
 
 Cross-platform default: `cargo build --no-default-features --features

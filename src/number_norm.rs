@@ -20,6 +20,5 @@
 //! the wrong language; a language without a normalizer gets the identity
 //! (digit-bearing tokens drop with a count).
 
-#[allow(deprecated)] // re-export only
 pub use crate::sherpa_g2p::normalizer_for;
 pub use crate::sherpa_g2p::{normalize_digits_in_text, token_parts_with, LangNormalizer};
