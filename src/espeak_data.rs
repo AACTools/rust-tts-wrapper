@@ -48,6 +48,7 @@ const DATA_DIR_NAME: &str = "espeak-ng-data";
 /// data-container root rejects the `.voicegarden` dot-directory on
 /// hardware, so `Library/Caches/voicegarden-lexicons` is the default
 /// there, and both features must agree on one cache root.)
+#[must_use]
 pub fn lexicon_cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("VOICEGARDEN_LEXICON_DIR") {
         return PathBuf::from(dir);
@@ -70,6 +71,7 @@ pub fn lexicon_cache_dir() -> PathBuf {
 
 /// The provisioned base-data dir, when present and shaped like a
 /// data directory (has `phondata`).
+#[must_use]
 pub fn provisioned_base_dir() -> Option<PathBuf> {
     let dir = lexicon_cache_dir().join(DATA_DIR_NAME);
     dir.join("phondata").is_file().then_some(dir)

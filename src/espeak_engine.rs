@@ -6,7 +6,7 @@ use crate::types::{locale_display_name, Gender, LanguageCode, TtsError, TtsResul
 use espeak_ng::engine::WordEvent;
 use espeak_ng::voices::{list_voices, VoiceEntry};
 use espeak_ng::EspeakNg;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
@@ -17,12 +17,12 @@ pub(crate) struct EspeakEngine {
 }
 
 impl EspeakEngine {
-    pub(crate) fn new(data_path: Option<PathBuf>) -> TtsResult<Self> {
+    pub(crate) fn new(data_path: Option<&Path>) -> TtsResult<Self> {
         // Precedence: explicit credential (handled by caller) >
         // ESPEAK_DATA_PATH env (upstream's own override, honored
         // by default_data_dir) > wrapper-provisioned base data >
         // library search (exe/cwd-relative, per-user, system).
-        let data_path = crate::espeak_data::resolve_data_dir(data_path.as_deref());
+        let data_path = crate::espeak_data::resolve_data_dir(data_path);
         let voices = list_voices(&data_path);
         if voices.is_empty() {
             return Err(engine_error(format_args!(

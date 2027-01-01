@@ -238,7 +238,7 @@ fn create_engine_inner(
                     .get("dataPath")
                     .filter(|path| !path.is_empty())
                     .map(std::path::PathBuf::from);
-                return crate::espeak_engine::EspeakEngine::new(data_path)
+                return crate::espeak_engine::EspeakEngine::new(data_path.as_deref())
                     .map(|engine| Arc::new(engine) as Arc<dyn TtsEngine>)
                     .map_err(|error| EngineSetupError::not_available(engine_id, &error.0));
             }
