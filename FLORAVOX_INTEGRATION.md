@@ -107,7 +107,7 @@ stems). Either make `resolve_onnx` `pub` or accept a duplicate.
 `floravox-g2p = "0.6.0"`, which pulls a **second, incompatible copy**
 of floravox-g2p into any consumer on 0.8.x. The wrapper works around
 it by only using paths from the bundle (`bundle.dir`, `entry.lang`)
-and opening the lexicon/WFST with its own floravox-g2p 0.8.6. A
+and opening the lexicon/WFST with its own pinned floravox-g2p. A
 republish of voicegarden-lexicons against 0.8.x would let the typed
 `LexiconBundle::{lexicon, phonetisaurus}` be used directly.
 

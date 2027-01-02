@@ -245,10 +245,8 @@ sherpa-onnx-models = { version = "1.5", optional = true }
 floravox-core = { version = "=0.8.14", optional = true }
 # Exact pin: MisakiG2p implements a floravox-core trait — a drifted
 # patch pair breaks the build (same reasoning as sherpa-onnx-sys above).
-# 0.8.14 re-syncs floravox-g2p's vendored langs.json with the
-# lexicons repo main (103 bundle tags resolving again — see
-# voicegarden-lexicons#17).
-floravox-g2p = { version = "=0.8.14", optional = true, default-features = false }
+# 0.8.15 ports ISI uroman line-for-line (lattice scoring + TSV data).
+floravox-g2p = { version = "=0.8.15", optional = true, default-features = false }
 # default features deliberately ON (misaki): floravox-g2p's lib.rs
 # declares `pub mod misaki;` UNGATED while misaki-rs is optional, so
 # a default-features=false build cannot compile. This alias only ever
