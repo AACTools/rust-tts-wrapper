@@ -774,6 +774,76 @@ fn matcha_word_boundaries_fire() {
     assert_eq!(sink.lock().unwrap().words.len(), 3);
 }
 
+/// Sample rate from a RIFF/WAVE header: the `fmt ` chunk's rate field.
+fn wav_sample_rate(wav: &[u8]) -> u32 {
+    assert!(wav.len() >= 44, "WAV too short: {} bytes", wav.len());
+    assert_eq!(&wav[0..4], b"RIFF", "not a RIFF file");
+    assert_eq!(&wav[8..12], b"WAVE", "not a WAVE file");
+    let mut pos = 12;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let len = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        if id == b"fmt " {
+            assert!(
+                len >= 16 && pos + 24 <= wav.len(),
+                "truncated fmt chunk ({len} bytes at offset {pos})"
+            );
+            return u32::from_le_bytes(wav[pos + 12..pos + 16].try_into().unwrap());
+        }
+        pos += 8 + len + (len & 1);
+    }
+    panic!("no fmt chunk in the WAV");
+}
+
+/// #244: every surface that reports a rate must agree on the model's real
+/// one. The iOS host sizes its output converter from the catalogue's
+/// `sample_rate`; when the registry listed this 22.05 kHz voice at
+/// 16 kHz, it converted 16 → 22.05 kHz and played Matcha (and Coqui)
+/// slow and pitch-dropped.
+#[test]
+#[ignore] // live test: needs downloaded models (run with --ignored)
+fn reported_sample_rates_agree_across_every_surface() {
+    // (id, real output rate). CI installs the Matcha and piper ones;
+    // Coqui runs where it is installed. amy-low is the control that
+    // genuinely is 16 kHz.
+    let cases = [
+        ("icefall-en-ljspeech", 22_050u32),
+        ("coqui-en-ljspeech", 22_050),
+        ("piper-en_US-amy-low", 16_000),
+    ];
+    let mut checked = 0;
+    for (id, real_rate) in cases {
+        if !model_present(id) {
+            continue;
+        }
+        let catalogue = catalog_sample_rate(id);
+        assert_eq!(
+            catalogue, real_rate,
+            "{id}: the catalogue carries the model's real rate"
+        );
+        let engine = rust_tts_wrapper::SherpaOnnxEngine::new(&format!(r#"{{"modelId":"{id}"}}"#));
+        assert_eq!(
+            engine.loaded_sample_rate(),
+            real_rate as i32,
+            "{id}: before loading"
+        );
+        let wav = TtsEngine::synth_to_wav(&engine, "Sample rate check.", None, 1.0, 1.0, 1.0)
+            .expect("synth_to_wav");
+        assert!(wav.len() > 44 + 1600, "{id}: audio in the WAV");
+        assert_eq!(wav_sample_rate(&wav), real_rate, "{id}: WAV header");
+        assert_eq!(
+            engine.loaded_sample_rate(),
+            real_rate as i32,
+            "{id}: once loaded, the instance's own rate"
+        );
+        let pcm = TtsEngine::synth_to_bytes(&engine, "Sample rate check.", None, 1.0, 1.0, 1.0)
+            .expect("synth_to_bytes");
+        assert!(pcm.len() > 1600, "{id}: raw bytes");
+        checked += 1;
+    }
+    assert!(checked >= 1, "no model of the #244 set is installed");
+}
+
 // ===== Kokoro family =====
 
 #[test]

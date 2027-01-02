@@ -227,6 +227,11 @@ pub struct SherpaOnnxEngine {
     // expensive (model loading + ONNX init). Cache it so the first speak()
     // pays the cost and subsequent calls reuse it.
     tts_instance: Mutex<Option<sherpa_onnx::OfflineTts>>,
+    /// The rate the cached instance reports (0 until it is loaded): what
+    /// sherpa reads from the model's ONNX metadata, i.e. the rate its
+    /// audio comes out at. Lock-free so `loaded_sample_rate()` never waits
+    /// behind a synthesis holding `tts_instance`.
+    runtime_sample_rate: std::sync::atomic::AtomicI32,
 }
 
 impl fmt::Debug for SherpaOnnxEngine {
@@ -245,11 +250,22 @@ impl fmt::Debug for SherpaOnnxEngine {
 }
 
 impl SherpaOnnxEngine {
-    /// Sample rate of the loaded model (registry value; 0 when the model
-    /// id is unknown). Examples and callers writing WAV files should use
-    /// this rather than assuming a rate.
+    /// Sample rate in Hz of the loaded model's audio: what the sherpa
+    /// instance reports once it is loaded (read from the model's ONNX
+    /// metadata — the rate its audio actually comes out at, and the rate
+    /// `synthesize` returns and WAVs are written at). Before the first
+    /// synthesis loads the model it is the registry's catalogue value;
+    /// 0 when the model id is unknown.
+    ///
+    /// Callers writing WAV files should use this rather than assuming a
+    /// rate. The two sources agree for a correct registry; processing
+    /// follows the model either way (#244).
     #[must_use]
     pub fn loaded_sample_rate(&self) -> i32 {
+        let runtime = self.runtime_sample_rate.load(Ordering::Relaxed);
+        if runtime > 0 {
+            return runtime;
+        }
         self.models
             .get(&self.loaded_model_id)
             .map_or(0, |m| m.sample_rate as i32)
@@ -395,6 +411,7 @@ impl SherpaOnnxEngine {
             g2p_dropped_words_logged: std::sync::atomic::AtomicBool::new(false),
             mms_dropped_logged: std::sync::atomic::AtomicBool::new(false),
             tts_instance: Mutex::new(None),
+            runtime_sample_rate: std::sync::atomic::AtomicI32::new(0),
         }
     }
 
@@ -1707,6 +1724,18 @@ impl SherpaOnnxEngine {
             *tts_guard = Some(tts);
         }
         let tts = tts_guard.as_ref().expect("tts was just initialised");
+        // What sherpa reads from the model's own ONNX metadata; it never
+        // changes for a loaded instance.
+        let reported_rate = tts.sample_rate();
+        self.runtime_sample_rate
+            .store(reported_rate, Ordering::Relaxed);
+        // The rate the audio comes out at. The registry's `sample_rate` is a
+        // catalogue value and was wrong for whole families until 1.5.10
+        // (#244: 22.05 and 24 kHz voices listed at 16 kHz), so every rate
+        // that touches processing or reaches the caller follows the loaded
+        // model; the catalogue is only the fallback for a model that
+        // reports nothing.
+        let sample_rate_out = rate_or_catalogue(reported_rate, model_info.sample_rate);
         // Cancellation policy, under the synthesis lock:
         // - a stop that landed after this request started (its
         //   generation moved) ends it without speaking — a queued later
@@ -1718,7 +1747,7 @@ impl SherpaOnnxEngine {
         // alone, so playback through another engine's reset is the same
         // cross-engine race it always was.)
         if request_cancelled(request_generation) {
-            return Ok(u32::try_from(tts.sample_rate()).unwrap_or(0));
+            return Ok(sample_rate_out);
         }
         if reset_cancel {
             CANCEL_REQUESTED.store(false, Ordering::SeqCst);
@@ -1846,7 +1875,6 @@ impl SherpaOnnxEngine {
         // stretch, so the reported (divide-by-rate) times must account
         // for it too.
         let time_scale = reported_time_scale(rate, stretch_factor);
-        let sample_rate_out = model_info.sample_rate.max(1);
 
         if wants_callback {
             let plan = on_boundary.is_some().then(|| EstimatePlan::build(text));
@@ -2013,7 +2041,9 @@ impl SherpaOnnxEngine {
                     Some(move |_s: &[f32], _p: f32| -> bool { !cancelled() }),
                 )
                 .ok_or_else(|| TtsError("SherpaOnnx synthesis returned no audio".into()))?;
-            let sample_rate_out = audio.sample_rate().unsigned_abs();
+            // The generated audio is stamped with the instance's rate (the
+            // same `sample_rate_out` for processing, playback and the
+            // caller); no second rate is derived here.
             let processed = apply_volume_and_pitch(
                 audio.samples(),
                 volume_factor,
@@ -2024,7 +2054,7 @@ impl SherpaOnnxEngine {
             // #120: in-process playback first — no subprocess, no
             // temp file, no console flash in GUI apps
             #[cfg(windows)]
-            let played_in_process = play_pcm_wasapi(&processed, audio.sample_rate() as u32)
+            let played_in_process = play_pcm_wasapi(&processed, sample_rate_out)
                 // cancellation is NOT a WASAPI failure: falling back
                 // would replay the full utterance the user just
                 // stopped (review: the stop() regression — only a
@@ -2038,8 +2068,7 @@ impl SherpaOnnxEngine {
             // + AVAudioPlayer is the supported Apple route
             // (Dasher-Apple review: route changes/interruptions).
             #[cfg(all(target_os = "linux", feature = "speaker"))]
-            let played_in_process =
-                play_pcm_cpal(&processed, audio.sample_rate() as u32) || cancelled();
+            let played_in_process = play_pcm_cpal(&processed, sample_rate_out) || cancelled();
             #[cfg(not(any(target_os = "windows", all(target_os = "linux", feature = "speaker"))))]
             // iOS/Android compile no fallback consumer — the binding
             // is read only on linux/macos/windows
@@ -2066,7 +2095,7 @@ impl SherpaOnnxEngine {
                     std::process::id()
                 ));
                 let _guard = TempWavGuard(&filename);
-                if write_wav(&filename, &processed, audio.sample_rate()) {
+                if write_wav(&filename, &processed, sample_rate_out) {
                     play_wav_file(&filename);
                 }
             }
@@ -2088,7 +2117,9 @@ impl SherpaOnnxEngine {
             }
         }
 
-        Ok(u32::try_from(tts.sample_rate()).unwrap_or(0))
+        // The rate the audio was processed at and comes out at (#244):
+        // the model's own, not a catalogue value.
+        Ok(sample_rate_out)
     }
 }
 
@@ -2202,6 +2233,22 @@ impl TtsEngine for SherpaOnnxEngine {
     }
 }
 
+/// The rate to process and report audio at: the one the loaded model
+/// itself reports (sherpa reads it from the ONNX metadata), or — only
+/// for a model that reports nothing — the registry's catalogue value.
+///
+/// #244: the catalogue listed coqui, icefall-LJSpeech, kitten, mimic3,
+/// melo, inflect and more at 16 kHz; the models output 22.05 / 24 /
+/// 44.1 kHz. Pitch and stretch windows sized from the wrong rate were
+/// 1.4–2.8× too short in real time, and hosts that configured their
+/// output from the catalogue played the audio slow and pitch-dropped.
+fn rate_or_catalogue(reported: i32, catalogue: u32) -> u32 {
+    u32::try_from(reported)
+        .ok()
+        .filter(|rate| *rate > 0)
+        .unwrap_or_else(|| catalogue.max(1))
+}
+
 /// Apply volume scaling and pitch shifting to a buffer of f32 samples.
 ///
 /// Volume is a straightforward linear scale. Pitch uses the shared
@@ -2237,7 +2284,7 @@ fn samples_to_le_bytes(samples: &[f32]) -> Vec<u8> {
 }
 
 /// Write a 16-bit PCM mono WAV file. Returns `false` on I/O error.
-fn write_wav(path: &std::path::Path, samples: &[f32], sample_rate: i32) -> bool {
+fn write_wav(path: &std::path::Path, samples: &[f32], sample_rate: u32) -> bool {
     use std::io::Write;
     let Ok(mut f) = std::fs::File::create(path) else {
         return false;
@@ -2248,7 +2295,6 @@ fn write_wav(path: &std::path::Path, samples: &[f32], sample_rate: i32) -> bool 
         pcm.extend_from_slice(&s16.to_ne_bytes());
     }
     let data_len = pcm.len() as u32;
-    let sample_rate = sample_rate as u32;
     let byte_rate = sample_rate * 2; // 16-bit mono
                                      // WAV PCM header: block_align and bits_per_sample are u16, NOT u32 —
                                      // emitting them as 4 bytes shifts every subsequent field by 2 bytes
@@ -4608,6 +4654,75 @@ mod tests {
         assert!(!SherpaOnnxEngine::new(r#"{"rateMode":"native"}"#).proportional_rate);
         assert!(SherpaOnnxEngine::new(r#"{"rateMode":"proportional"}"#).proportional_rate);
         assert!(SherpaOnnxEngine::new(r#"{"rateMode":"Proportional"}"#).proportional_rate);
+    }
+
+    /// #244: processing follows the rate the model reports, whatever the
+    /// catalogue says; only a model that reports nothing falls back.
+    #[test]
+    fn test_rate_or_catalogue_follows_the_model() {
+        assert_eq!(rate_or_catalogue(22_050, 16_000), 22_050);
+        assert_eq!(rate_or_catalogue(44_100, 16_000), 44_100);
+        assert_eq!(rate_or_catalogue(16_000, 22_050), 16_000);
+        assert_eq!(rate_or_catalogue(0, 16_000), 16_000);
+        assert_eq!(rate_or_catalogue(-1, 24_000), 24_000);
+        assert_eq!(rate_or_catalogue(0, 0), 1);
+    }
+
+    /// #244: `loaded_sample_rate()` is the catalogue value until the model
+    /// is loaded, then the loaded instance's own rate — the same number
+    /// `synthesize` returns and WAVs are written at.
+    #[test]
+    fn test_loaded_sample_rate_prefers_the_loaded_instance() {
+        let engine = SherpaOnnxEngine::new(r#"{"modelId":"coqui-en-ljspeech"}"#);
+        assert_eq!(
+            engine.loaded_sample_rate(),
+            22_050,
+            "catalogue before loading"
+        );
+        // the instance wins where it disagrees with the catalogue
+        engine
+            .runtime_sample_rate
+            .store(44_100, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(engine.loaded_sample_rate(), 44_100);
+        // an unknown model id has neither source
+        assert_eq!(SherpaOnnxEngine::new("{}").loaded_sample_rate(), 0);
+        assert_eq!(
+            SherpaOnnxEngine::new(r#"{"modelId":"no-such-model"}"#).loaded_sample_rate(),
+            0
+        );
+    }
+
+    /// #244: with a catalogue that disagrees with the model — the state the
+    /// registry was in until sherpa-onnx-models 1.5.10 — the rate the engine
+    /// reports (`loaded_sample_rate()`) and writes (the WAV header) is
+    /// still the model's. Live: needs the Matcha LJSpeech model on disk, so
+    /// `cargo test --no-default-features --features sherpaonnx --lib -- --ignored rate_follows_the_model`.
+    #[test]
+    #[ignore = "live: needs icefall-en-ljspeech (and hifigan_v2.onnx) on disk"]
+    fn rate_follows_the_model_not_the_catalogue() {
+        use crate::engine::TtsEngine;
+        let mut engine = SherpaOnnxEngine::new(r#"{"modelId":"icefall-en-ljspeech"}"#);
+        let model_dir = engine.model_dir.join(&engine.loaded_model_id);
+        if !model_dir.is_dir() {
+            eprintln!("skipping: {} is not installed", model_dir.display());
+            return;
+        }
+        // the registry through 1.5.9 said 16 kHz for this 22.05 kHz voice
+        if let Some(m) = engine.models.get_mut(&engine.loaded_model_id) {
+            m.sample_rate = 16_000;
+        }
+        assert_eq!(
+            engine.loaded_sample_rate(),
+            16_000,
+            "before loading only the catalogue is known"
+        );
+        let wav = engine
+            .synth_to_wav("Sample rate check.", None, 1.0, 1.0, 1.0)
+            .expect("synth_to_wav");
+        // the header `pcm16_mono_to_wav` writes: rate at byte 24
+        let rate = u32::from_le_bytes(wav[24..28].try_into().expect("four bytes"));
+        assert_eq!(rate, 22_050, "the WAV carries the model's rate");
+        assert_eq!(engine.loaded_sample_rate(), 22_050);
     }
 
     /// #235: with the fitted fraction `a` the plan sends the speed the
