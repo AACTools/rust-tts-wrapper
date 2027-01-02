@@ -68,6 +68,8 @@ impl Availability {
                 Self::NeedsAssets(vec![match r.strip_prefix("needs_assets:") {
                     Some(asset) => match asset {
                         "vocoder" => "vocoder",
+                        // legacy zipvoice value (pre registry 1.5.9):
+                        // no longer emitted, still parsed for old JSON
                         "vocoder-reference" => "vocoder-reference",
                         _ => "assets",
                     },
@@ -1147,6 +1149,7 @@ mod tests {
             "needs_bundle",
             "unverified",
             "needs_assets:vocoder",
+            // retired readiness value, kept for decoding old data
             "needs_assets:vocoder-reference",
             "blocked:no-url",
             "blocked:no-sha256",

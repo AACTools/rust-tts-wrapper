@@ -231,6 +231,50 @@ fn huayan_readiness_is_bundle_not_validated() {
     );
 }
 
+/// Registry 1.5.9: every zipvoice row carries the shared
+/// `vocos_24khz.onnx` companion (checksummed) in `extra_files`, so
+/// the installer stages it and zipvoice reads `ready`
+/// (`needs_assets:vocoder-reference` is retired).
+#[cfg(feature = "sherpaonnx")]
+#[test]
+fn zipvoice_rows_carry_vocoder_extra_file_and_read_ready() {
+    let _guard = env_locked();
+    let ptr = tts_get_sherpa_models_json();
+    assert!(!ptr.is_null());
+    // SAFETY: the export returns an owned, NUL-terminated C string.
+    let json = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
+    tts_free_string(ptr);
+    let registry: serde_json::Value = serde_json::from_slice(&json).unwrap();
+
+    let mut seen = 0;
+    for (id, m) in registry.as_object().unwrap() {
+        if m["model_type"] != "zipvoice" {
+            continue;
+        }
+        seen += 1;
+        assert_eq!(m["readiness"], "ready", "{id}");
+        let extra = m["extra_files"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id}: extra_files missing"));
+        let vocos = extra
+            .iter()
+            .find(|f| f["name"] == "vocos_24khz.onnx")
+            .unwrap_or_else(|| panic!("{id}: vocos_24khz.onnx companion missing"));
+        assert_eq!(
+            vocos["sha256"], "bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0",
+            "{id}: vocos digest"
+        );
+        assert!(
+            vocos["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("/vocoder-models/vocos_24khz.onnx")),
+            "{id}: vocos url: {}",
+            vocos["url"]
+        );
+    }
+    assert_eq!(seen, 4, "registry carries four zipvoice rows");
+}
+
 #[cfg(all(feature = "sherpaonnx", feature = "sherpa-g2p"))]
 #[test]
 fn provision_reports_errors_for_ineligible_models() {

@@ -17,9 +17,11 @@
  * bundles join the set (their voices report
  * `blocked:bundle-not-validated` instead of `blocked:no-bundle`);
  * 4 = grapheme-ready carve-out (#209: five coqui grapheme voices
- * report `ready`; vi joins the published set).
+ * report `ready`; vi joins the published set); 5 = zipvoice reads
+ * `ready` (registry 1.5.9 ships `vocos_24khz.onnx` as `extra_files`,
+ * so `needs_assets:vocoder-reference` is retired).
  */
-#define CATALOG_VERSION 4
+#define CATALOG_VERSION 5
 
 /**
  * Opaque engine context returned by [`tts_create`] and consumed by
