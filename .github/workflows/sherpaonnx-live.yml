@@ -344,3 +344,11 @@ jobs:
           # positional filter and errors on the second (Mac-team review)
           cargo test --locked --lib --no-default-features --features sherpaonnx,sherpa-g2p sherpa_g2p -- --ignored --nocapture
           cargo test --locked --lib --no-default-features --features sherpaonnx,sherpa-g2p sherpa_lexicon -- --ignored --nocapture
+
+      - name: Engine follows the loaded model's sample rate (#244)
+        # A catalogue that disagrees with the model must not reach the
+        # audio: the engine reports and writes the model's own rate.
+        # Needs the Matcha LJSpeech model the job downloads above.
+        shell: bash
+        run: |
+          cargo test --locked --lib --no-default-features --features sherpaonnx,sherpa-g2p rate_follows_the_model -- --ignored --nocapture

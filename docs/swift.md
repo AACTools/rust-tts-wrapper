@@ -80,6 +80,17 @@ the native build. It returns a JSON object keyed by model ID, with the original
 download metadata, languages, and licence fields. The call works offline and
 throws `engineNotAvailable` when the native build excludes Sherpa-ONNX.
 
+Each entry's `sample_rate` is the rate that model's audio comes out at
+(16 000, 22 050, 24 000 or 44 100 Hz, and 8 000 for the two aishell3
+voices — the families differ), so it is the rate to size an output
+converter from when playing the raw PCM of `synthToBytes`. The WAV that
+`synthToWav` returns carries the same rate in its header; if the two ever
+disagree, trust the header. (rust-tts-wrapper releases up to and including
+1.24.0 shipped a registry that listed several 22.05 kHz voices — Matcha
+`icefall-en-ljspeech`, the Coqui set, and more — as 16 000, and Supertonic
+as 24 000; hosts that trusted it played them slow and pitch-dropped. See
+issue #244.)
+
 ## Playing audio in an Apple app
 
 For cloud and Sherpa-ONNX voices, use `synthToWav` to get a complete

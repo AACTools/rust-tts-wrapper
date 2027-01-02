@@ -714,3 +714,87 @@ fn mms_install_two_file_layout() {
         None => std::env::remove_var("TTS_MODELS_DIR"),
     }
 }
+
+/// #244 (sherpa-onnx-models 1.5.10): the catalogue's `sample_rate` is the
+/// models' real output rate — what sherpa-onnx reads from the ONNX
+/// metadata. Hosts size their output from this field (the iOS
+/// speech-synthesis provider configures its converter from it), so a
+/// wrong value plays the audio at the wrong speed and pitch. Whole
+/// families used to fall through the registry generator's 16 kHz default.
+#[cfg(feature = "sherpaonnx")]
+#[test]
+fn catalogue_sample_rates_match_the_models() {
+    let _guard = env_locked();
+    let ptr = tts_get_sherpa_models_json();
+    assert!(!ptr.is_null());
+    // SAFETY: the export returns an owned, NUL-terminated C string.
+    let json = unsafe { CStr::from_ptr(ptr) }.to_bytes().to_vec();
+    tts_free_string(ptr);
+    let registry: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let rate = |id: &str| {
+        registry[id]["sample_rate"].as_u64().unwrap_or_else(|| {
+            panic!(
+                "{id}: numeric sample_rate, got {}",
+                registry[id]["sample_rate"]
+            )
+        })
+    };
+
+    // the voices the report named, and their families (22.05 kHz)
+    for id in [
+        "icefall-en-ljspeech",
+        "icefall-en-ljspeech-low",
+        "icefall-en-ljspeech-medium",
+        "icefall-zh-baker",
+        "coqui-en-ljspeech",
+        "coqui-en-ljspeech-neon",
+        "mimic3-af_ZA-google-low",
+        "zh-zh-keqing",
+        "cantonese-yue-xiaomaiiwn",
+    ] {
+        assert_eq!(rate(id), 22_050, "{id}");
+    }
+    // 24 kHz
+    for id in [
+        "inflect-en-nano-v2",
+        "inflect-en-micro-v2",
+        "nano-en-v0_1-fp16",
+        "mini-en-v0_1-fp16",
+        "micro-en-v0_8",
+    ] {
+        assert_eq!(rate(id), 24_000, "{id}");
+    }
+    // 44.1 kHz
+    for id in [
+        "melo-en-melo-tts",
+        "melo-zh_en-melo-tts",
+        // the one piper voice the quality rule got wrong
+        "piper-fr_FR-tom-medium",
+        "piper-fr_FR-tom-medium-fp16",
+        "piper-fr_FR-tom-medium-int8",
+        // what the loaded bundle reports (its tts.json), not 24 kHz
+        "supertonic-3-multilingual",
+    ] {
+        assert_eq!(rate(id), 44_100, "{id}");
+    }
+    // … while the voices that really are 16 kHz stay there
+    for id in [
+        "piper-en_US-amy-low",
+        "zh-zh-fanchen-C",
+        "csukuangfj-zh-ll",
+        "icefall-zh_en-zh-en",
+    ] {
+        assert_eq!(rate(id), 16_000, "{id}");
+    }
+    // and no entry carries anything but the rates the models output — a
+    // future generator default cannot slip past the id-specific pins above
+    for (id, m) in registry.as_object().unwrap() {
+        let r = m["sample_rate"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("numeric sample_rate: {id}"));
+        assert!(
+            [8_000, 16_000, 22_050, 24_000, 44_100].contains(&r),
+            "{id}: {r}"
+        );
+    }
+}
