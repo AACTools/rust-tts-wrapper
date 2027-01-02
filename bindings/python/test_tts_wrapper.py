@@ -290,3 +290,12 @@ class VoiceCloning(unittest.TestCase):
                 "Test",
                 "missing-file.wav",
             )
+
+
+class SampleRate(unittest.TestCase):
+    """#244: the rate to size an output from — 0 for a cloud engine."""
+
+    def test_cloud_engine_cannot_say_in_advance(self):
+        c = make_client()
+        self.assertEqual(c.sample_rate(), 0)
+        c.close()

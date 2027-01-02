@@ -137,6 +137,8 @@ def _load_lib():
     _lib.tts_set_pitch.argtypes = [ctypes.c_void_p, ctypes.c_float]
     _lib.tts_engine_streams.restype = ctypes.c_int32
     _lib.tts_engine_streams.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float]
+    _lib.tts_get_sample_rate.restype = ctypes.c_int32
+    _lib.tts_get_sample_rate.argtypes = [ctypes.c_void_p]
     _lib.tts_set_volume.restype = None
     _lib.tts_set_volume.argtypes = [ctypes.c_void_p, ctypes.c_float]
     _lib.tts_set_on_audio.restype = None
@@ -644,6 +646,16 @@ class TTSClient:
                 self._ctx, ctypes.c_float(rate), ctypes.c_float(pitch)
             )
         )
+
+    def sample_rate(self) -> int:
+        """Sample rate (Hz) of the PCM16 mono audio this engine delivers
+        (`synth_to_bytes`, the audio callback): for a local model the
+        model's own rate (sherpa-onnx: the loaded model's rate once
+        loaded, its registry value before that), so an output converter
+        can be sized before the first request (#244). 0 when the engine
+        cannot say in advance (cloud engines) or no model is selected —
+        then take the rate from the WAV `synth_to_wav` returns."""
+        return int(self._lib.tts_get_sample_rate(self._ctx))
 
     # --- callbacks -----------------------------------------------------
 

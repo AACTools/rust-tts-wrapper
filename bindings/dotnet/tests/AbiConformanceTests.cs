@@ -43,6 +43,37 @@ public class AbiConformanceTests
     }
 
     [Fact]
+    public void HighLevelClientAdoptsTheEnginesRateWhenItKnowsIt()
+    {
+        // #244: the drop-in AbstractTtsClient used to keep the base
+        // class's hard-coded 24 000 — the failure the issue reports, on
+        // this surface. Skips on native builds without sherpa-onnx.
+        if (!TtsClient.ListEngines().Any(e => e.Id == "sherpaonnx"))
+        {
+            return;
+        }
+        using var rust = new RustTtsClient("sherpaonnx", new() { ["modelId"] = "icefall-en-ljspeech" });
+        // The base property is protected (it feeds every result's
+        // SampleRate); read it the way a derived class would see it.
+        var prop = typeof(RustTtsClient).BaseType!.GetProperty(
+            "SampleRate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        Assert.NotNull(prop);
+        Assert.Equal(22_050, (int)prop!.GetValue(rust)!);
+    }
+
+    [Fact]
+    public void SampleRateIsZeroForACloudEngine()
+    {
+        // #244: the rate to size an output from — 0 when the engine
+        // cannot say in advance (cloud engines deliver whatever the
+        // provider returns).
+        var c = MakeClient();
+        Assert.Equal(0, c.SampleRate);
+        c.Dispose();
+    }
+
+    [Fact]
     public void CreateFailureSurfacesGlobalError()
     {
         var ex = Assert.Throws<TtsException>(() => new TtsClient("no-such-engine"));

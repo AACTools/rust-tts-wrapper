@@ -102,6 +102,15 @@ public class RustTtsClient : AbstractTtsClient
         _inner = new TtsClient(engineId, credentials);
         _scheduler = new SpeechRequestScheduler(new TtsClientBackend(_inner));
 
+        // #244: the rate the engine actually delivers (a local model's
+        // own rate) instead of the base class's 24 000 default — a
+        // 22.05 kHz Matcha voice must not be labelled 24 kHz. Engines
+        // that cannot say in advance (cloud) keep the default.
+        if (_inner.SampleRate > 0)
+        {
+            SampleRate = _inner.SampleRate;
+        }
+
         // GH #68: capabilities come from the native registry when
         // available (single source of truth, includes local engines);
         // the legacy hard-coded table remains as the fallback for older

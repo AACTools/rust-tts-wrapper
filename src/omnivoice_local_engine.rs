@@ -726,6 +726,12 @@ impl TtsEngine for OmniVoiceLocalEngine {
         "omnivoice-local"
     }
 
+    /// The runtime's fixed output rate (reference clips are resampled
+    /// to it on load; generated audio is natively at it).
+    fn output_sample_rate(&self) -> u32 {
+        24_000
+    }
+
     /// #237: rate is coupled into the duration prior and streams (short
     /// texts still arrive as the runtime's end-burst); a pitch request
     /// collects the stream and replays it. Without an audio callback

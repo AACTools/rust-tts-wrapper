@@ -179,6 +179,9 @@ declare class TtsClient extends NodeJS.EventEmitter {
   speakSsml(ssml: string): void;
   speakSync(text: string): void;
   synthToBytes(text: string): Buffer;
+  /** Sample rate (Hz) of the PCM this client delivers; 0 when the engine
+   * cannot say in advance (cloud engines) or no model is selected. */
+  readonly sampleRate: number;
 
   stop(): void;
   pause(): void;

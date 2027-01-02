@@ -355,6 +355,11 @@ impl<A: WordAlignSource + 'static> TtsEngine for AligningEngine<A> {
         self.inner.engine_id()
     }
 
+    /// The wrapped engine's rate — the middleware only reshapes text.
+    fn output_sample_rate(&self) -> u32 {
+        self.inner.output_sample_rate()
+    }
+
     fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
         self.inner.streams_at(request)
     }
@@ -451,6 +456,22 @@ mod tests {
         fn engine_id(&self) -> &'static str {
             "mock"
         }
+        fn output_sample_rate(&self) -> u32 {
+            22_050
+        }
+    }
+
+    /// The middleware only realigns boundaries: the wrapped engine's
+    /// rate is what a host sizes its output from (#244) — not the rate
+    /// the aligner itself resamples to.
+    #[test]
+    fn reports_the_wrapped_engine_rate() {
+        let mock = Arc::new(MockEngine {
+            events: vec![],
+            pcm_len: 8_000,
+        });
+        let engine = AligningEngine::new(mock, MockAligner { spans: Ok(vec![]) }, 16_000);
+        assert_eq!(engine.output_sample_rate(), 22_050);
     }
 
     /// The recorded-boundary shape the test sinks collect.

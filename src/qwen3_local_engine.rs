@@ -1042,6 +1042,14 @@ impl TtsEngine for Qwen3LocalEngine {
         "qwen3-local"
     }
 
+    /// The runtime's fixed output rate: qwen3-tts.cpp's
+    /// `qwen3_tts_sample_rate` is a constant 24 000 whatever the voice,
+    /// so this never touches the C++ handle (and never waits behind a
+    /// synthesis holding `CPP_LOCK`).
+    fn output_sample_rate(&self) -> u32 {
+        24_000
+    }
+
     fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
         request.wants_audio && streams_at_request(request.rate, request.pitch, request.voice)
     }

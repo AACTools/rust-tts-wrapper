@@ -96,6 +96,7 @@ public static class Native
     [DllImport(Lib)] public static extern int tts_check_credentials(IntPtr ctx);
     // #237: does this context's engine hand audio over live at this rate/pitch?
     [DllImport(Lib)] public static extern int tts_engine_streams(IntPtr ctx, float rate, float pitch);
+    [DllImport(Lib)] public static extern int tts_get_sample_rate(IntPtr ctx);
 
     // #102 model-management additions (ABI-additive, PR #103).
     [DllImport(Lib)] public static extern IntPtr tts_models_json([MarshalAs(UnmanagedType.LPUTF8Str)] string? engineId);
@@ -415,6 +416,24 @@ public class TtsClient : IDisposable
     {
         ThrowIfDisposed();
         return Native.tts_engine_streams(_ctx, rate, pitch) != 0;
+    }
+
+    /// <summary>
+    /// Sample rate (Hz) of the PCM16 mono audio this client's engine delivers
+    /// (<see cref="SynthToBytes"/>, the audio callback): for a local model the
+    /// model's own rate (sherpa-onnx: the loaded model's rate once loaded, its
+    /// registry value before that), so an output converter can be sized before
+    /// the first request (#244). 0 when the engine cannot say in advance (cloud
+    /// engines) or no model is selected — then take the rate from the header
+    /// of the WAV the native <c>tts_synth_to_wav</c> returns.
+    /// </summary>
+    public int SampleRate
+    {
+        get
+        {
+            ThrowIfDisposed();
+            return Native.tts_get_sample_rate(_ctx);
+        }
     }
     public void SetVolume(float volume) { ThrowIfDisposed(); Native.tts_set_volume(_ctx, volume); }
 

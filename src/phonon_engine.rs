@@ -565,6 +565,11 @@ impl TtsEngine for PhononEngine {
         "phonon"
     }
 
+    /// Phonon's fixed output rate.
+    fn output_sample_rate(&self) -> u32 {
+        PHONON_SAMPLE_RATE
+    }
+
     fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
         request.wants_audio
             && live_delivery(

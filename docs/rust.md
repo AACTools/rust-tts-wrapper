@@ -58,6 +58,8 @@ engine.speak_sync("Hello", None, 1.0, 1.0, 1.0, None, None, None)?;
 let opts = SpeakOptions { voice: Some("alloy".into()), ..Default::default() };
 engine.speak_with_options("Hello", Some(&opts), None, None, None)?;
 let bytes: Vec<u8> = engine.synth_to_bytes("Hello", None, 1.0, 1.0, 1.0)?;
+// The rate of those bytes (0 when the engine cannot say in advance):
+engine.output_sample_rate();
 let (bytes, boundaries) = engine.synth_with_boundaries("Hello", None, 1.0, 1.0, 1.0)?;
 ```
 

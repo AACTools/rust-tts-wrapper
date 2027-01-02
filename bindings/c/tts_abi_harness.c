@@ -138,6 +138,11 @@ static void check_setters(tts_ctx *ctx) {
     CHECK(tts_engine_streams(ctx, 1.0f, 1.0f) == 0, "no audio callback → not live");
     tts_set_on_audio(ctx, NULL, NULL);
     CHECK(tts_engine_streams(NULL, 1.0f, 1.0f) == 0, "null ctx → 0");
+
+    /* #244: the rate to size an output from — a cloud engine cannot say in
+     * advance (0), and a null ctx is 0 too. */
+    CHECK(tts_get_sample_rate(ctx) == 0, "cloud engine → 0 before synthesising");
+    CHECK(tts_get_sample_rate(NULL) == 0, "null ctx → 0");
 }
 
 static void check_callbacks(tts_ctx *ctx) {

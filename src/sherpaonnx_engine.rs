@@ -2224,6 +2224,12 @@ impl TtsEngine for SherpaOnnxEngine {
     fn engine_id(&self) -> &'static str {
         "sherpaonnx"
     }
+    /// The loaded model's own rate — the registry value until the model
+    /// reports it (#244).
+    fn output_sample_rate(&self) -> u32 {
+        u32::try_from(self.loaded_sample_rate()).unwrap_or(0)
+    }
+
     /// #237: sherpa delivers each sentence batch through the generate
     /// callback (rate is in the model; pitch is a per-batch shift), so
     /// audio reaches `on_audio` as it is produced. Without an audio

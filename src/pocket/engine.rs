@@ -604,6 +604,12 @@ impl TtsEngine for PocketTtsEngine {
         "pocket-timing"
     }
 
+    /// Pocket's fixed output rate (a reference clip is resampled to it
+    /// on load; generated audio is natively at it).
+    fn output_sample_rate(&self) -> u32 {
+        crate::pocket::model::SAMPLE_RATE
+    }
+
     /// #237: the whole utterance is synthesised, then handed over in one
     /// buffer — not live, at any rate or pitch.
     fn streams_at(&self, _request: crate::engine::RequestShape<'_>) -> bool {
