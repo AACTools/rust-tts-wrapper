@@ -464,7 +464,7 @@ impl FloravoxEngine {
     ///
     /// Note: voicegarden-lexicons 0.3 on crates.io vendors its own older
     /// floravox-g2p, so only paths cross the boundary here — the lexicon
-    /// and WFST are opened with OUR floravox-g2p 0.8.6.
+    /// and WFST are opened with our pinned floravox-g2p.
     fn fetch_lexicon_bundle(lang: &str) -> anyhow::Result<(Box<dyn TokenPhonemizer + Send>, bool)> {
         use std::sync::OnceLock;
         static ARCHIVE: OnceLock<Option<voicegarden_lexicons::LexiconArchive>> = OnceLock::new();

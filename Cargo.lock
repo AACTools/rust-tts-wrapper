@@ -993,7 +993,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c8e02a9f2db91a59545948f8f73558a8bc90c2a80e13af2e4e902d3d6ffd241"
 dependencies = [
  "anyhow",
- "floravox-g2p 0.8.14",
+ "floravox-g2p 0.8.15",
  "floravox-ssml",
  "ndarray 0.16.1",
  "ort",
@@ -1015,9 +1015,9 @@ dependencies = [
 
 [[package]]
 name = "floravox-g2p"
-version = "0.8.14"
+version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6776e3426c0932c9541977b6e85afd4967d07af70109d513400c7cfd8803f6ec"
+checksum = "5793188c09876ec32fcc761b8d45d0dd46a235fbafd4356df787de39f83244fb"
 dependencies = [
  "fst",
  "memmap2",
@@ -2758,7 +2758,7 @@ dependencies = [
  "flate2",
  "floravox-core",
  "floravox-g2p 0.6.1",
- "floravox-g2p 0.8.14",
+ "floravox-g2p 0.8.15",
  "floravox-ssml",
  "fs2",
  "hound",
