@@ -47,6 +47,15 @@ Credentials are plain dicts serialised to the JSON the Rust factory
 parses (canonical keys — see `tts_get_engine_setups_json` or the
 [engines doc](engines.md) for the full mapping).
 
+## Output rate (GH #244)
+
+```python
+# Hz of the PCM16 mono `synth_to_bytes` returns: a local model's own rate
+# (sherpa-onnx: the loaded model's once loaded, its registry value before
+# that); 0 when the engine cannot say in advance (cloud engines).
+client.sample_rate()
+```
+
 ## Errors, credentials and the setup schema (GH #68/#69/#73)
 
 ```python

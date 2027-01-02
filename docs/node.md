@@ -49,6 +49,15 @@ const azure = new TtsClient({
 Credentials are plain objects serialised to the JSON the Rust factory
 parses (canonical keys — see the [engines doc](engines.md)).
 
+## Output rate (GH #244)
+
+```js
+// Hz of the PCM16 mono `synthToBytes` returns: a local model's own rate
+// (sherpa-onnx: the loaded model's once loaded, its registry value before
+// that); 0 when the engine cannot say in advance (cloud engines).
+client.sampleRate;
+```
+
 ## Errors, credentials and the setup schema (GH #68/#69/#73)
 
 ```js

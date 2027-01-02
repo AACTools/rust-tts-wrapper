@@ -146,6 +146,7 @@ function loadLibrary(explicitPath) {
     tts_set_rate: lib.func("void tts_set_rate(void *ctx, float rate)"),
     tts_set_pitch: lib.func("void tts_set_pitch(void *ctx, float pitch)"),
     tts_engine_streams: lib.func("int32_t tts_engine_streams(void *ctx, float rate, float pitch)"),
+    tts_get_sample_rate: lib.func("int32_t tts_get_sample_rate(void *ctx)"),
     tts_set_volume: lib.func("void tts_set_volume(void *ctx, float volume)"),
     tts_get_voices: lib.func(
       "int32_t tts_get_voices(void *ctx, _Out_ tts_voice **out_voices, _Out_ int32_t *out_count)",
@@ -488,6 +489,20 @@ class TtsClient extends EventEmitter {
   engineStreams(rate = 1.0, pitch = 1.0) {
     this._throwIfClosed();
     return this._abi.protos.tts_engine_streams(this._ctx, rate, pitch) !== 0;
+  }
+
+  /**
+   * Sample rate (Hz) of the PCM16 mono audio this client's engine delivers
+   * (`synthToBytes`, the audio callback): for a local model the model's own
+   * rate (sherpa-onnx: the loaded model's rate once loaded, its registry
+   * value before that), so an output converter can be sized before the first
+   * request (#244). 0 when the engine cannot say in advance (cloud engines)
+   * or no model is selected — then take the rate from the WAV `synthToWav`
+   * returns.
+   */
+  get sampleRate() {
+    this._throwIfClosed();
+    return this._abi.protos.tts_get_sample_rate(this._ctx);
   }
 
   // --- enumeration -------------------------------------------------------

@@ -216,6 +216,11 @@ impl TtsEngine for PronouncingEngine {
         self.inner.engine_id()
     }
 
+    /// The wrapped engine's rate — the middleware only reshapes text.
+    fn output_sample_rate(&self) -> u32 {
+        self.inner.output_sample_rate()
+    }
+
     fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
         self.inner.streams_at(request)
     }
@@ -343,10 +348,24 @@ mod tests {
         fn engine_id(&self) -> &'static str {
             "mock"
         }
+        fn output_sample_rate(&self) -> u32 {
+            22_050
+        }
     }
 
     fn env_locked() -> std::sync::MutexGuard<'static, ()> {
         crate::local_models::test_util::env_lock()
+    }
+
+    /// The middleware reshapes text only: the wrapped engine's rate is
+    /// what a host sizes its output from (#244).
+    #[test]
+    fn reports_the_wrapped_engine_rate() {
+        let mw = PronouncingEngine::new(Arc::new(Mock {
+            seen: Mutex::new(Vec::new()),
+            boundary_offset: 0,
+        }));
+        assert_eq!(mw.output_sample_rate(), 22_050);
     }
 
     #[test]

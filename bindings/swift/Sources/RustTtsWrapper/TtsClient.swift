@@ -566,6 +566,18 @@ public final class TtsClient: @unchecked Sendable {
         guard let ctx else { return false }
         return tts_engine_streams(ctx, rate, pitch) != 0
     }
+
+    /// Sample rate (Hz) of the PCM16 mono audio this client's engine delivers
+    /// (`synthToBytes`, the `onAudio` callback): for a local model the model's
+    /// own rate — sherpa-onnx reports the loaded model's rate once loaded and
+    /// its registry value before that — so an output converter or an audio
+    /// unit's input bus can be sized before the first request (#244). `0`
+    /// when the engine cannot say in advance (cloud engines) or no model is
+    /// selected; then take the rate from `synthToWav`'s header.
+    public var sampleRate: Int32 {
+        guard let ctx else { return 0 }
+        return tts_get_sample_rate(ctx)
+    }
     public func setVolume(_ volume: Float) {
         guard let ctx else { return }
         tts_set_volume(ctx, volume)
@@ -1212,6 +1224,7 @@ private final class CallbackBox<T> {
 @_cdecl("tts_set_pitch") public func ttsSetPitch(_ ctx: OpaquePointer?, _ pitch: Float) {}
 @_cdecl("tts_set_volume") public func ttsSetVolume(_ ctx: OpaquePointer?, _ volume: Float) {}
 @_cdecl("tts_engine_streams") public func ttsEngineStreams(_ ctx: OpaquePointer?, _ rate: Float, _ pitch: Float) -> Int32 { 0 }
+@_cdecl("tts_get_sample_rate") public func ttsGetSampleRate(_ ctx: OpaquePointer?) -> Int32 { 0 }
 @_cdecl("tts_set_on_audio") public func ttsSetOnAudio(_ ctx: OpaquePointer?, _ cb: UnsafeRawPointer?, _ userdata: UnsafeRawPointer?) {}
 @_cdecl("tts_set_on_boundary") public func ttsSetOnBoundary(_ ctx: OpaquePointer?, _ cb: UnsafeRawPointer?, _ userdata: UnsafeRawPointer?) {}
 @_cdecl("tts_get_voices") public func ttsGetVoices(_ ctx: OpaquePointer?, _ voices: UnsafeMutablePointer<UnsafeMutablePointer<TtsVoiceC>?>?, _ count: UnsafeMutablePointer<Int32>?) -> Int32 { -1 }

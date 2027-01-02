@@ -1242,6 +1242,37 @@ pub extern "C" fn tts_engine_streams(ctx: *mut tts_ctx, rate: f32, pitch: f32) -
     .unwrap_or(0)
 }
 
+/// Sample rate in Hz of the PCM16 mono audio this client's engine
+/// delivers through `on_audio` and `tts_synth_to_bytes` — for a local
+/// model, the model's own rate, so a host can size its output converter
+/// or its audio unit's input bus before the first request (#244: hosts
+/// that sized theirs from a catalogue value played 22.05 kHz voices as
+/// 16 kHz). For sherpa-onnx it is the loaded model's rate once the model
+/// is loaded and its registry value before that.
+///
+/// Returns 0 when the engine cannot say in advance — cloud engines
+/// deliver whatever the provider returns — or when no model is selected
+/// (or a model given by path is not in the registry and not yet loaded);
+/// the WAV from `tts_synth_to_wav` then carries the authoritative rate
+/// in its header. A null `ctx` returns 0 and sets the global error
+/// message.
+///
+/// # Safety
+///
+/// `ctx` must be valid.
+#[no_mangle]
+pub extern "C" fn tts_get_sample_rate(ctx: *mut tts_ctx) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            set_error("tts_get_sample_rate: ctx is null");
+            return 0;
+        }
+        let ctx_ref = unsafe { &*ctx };
+        i32::try_from(ctx_ref.engine.output_sample_rate()).unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
 /// Set the speech pitch (1.0 = normal).
 ///
 /// # Safety

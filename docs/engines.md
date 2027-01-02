@@ -66,6 +66,21 @@ boundary callback) before asking.
 The request's text is not visible to the query, so qwen3-local SSML
 with `<break>` (per-segment batch) is not reflected.
 
+### Output rate (GH #244)
+
+The rate of the PCM an engine delivers — what to size an output
+converter from when playing `tts_synth_to_bytes` or the `on_audio`
+callback — is `tts_get_sample_rate(ctx)`. The WAV `tts_synth_to_wav`
+returns carries the same rate in its header, which is authoritative.
+
+| Engine | `tts_get_sample_rate` |
+|---|---|
+| Sherpa-ONNX | the loaded model's rate once loaded; its registry value before that (0 with no model selected) |
+| Phonon, Pocket, omnivoice-local, qwen3-local | 24 000 |
+| espeak-ng | 22 050 |
+| floravox, Cloud, Google Translate | 0: the rate is the voice's (picked per request) or the provider's, known only once audio arrives |
+| System, SAPI, AVSpeech | 0: the OS voice plays the audio; `on_audio` is not invoked |
+
 ## Credential keys
 
 Canonical keys per engine (also available at runtime via

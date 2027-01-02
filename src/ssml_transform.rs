@@ -243,6 +243,11 @@ impl TtsEngine for PhonemeTransformEngine {
         self.inner.engine_id()
     }
 
+    /// The wrapped engine's rate — the middleware only reshapes text.
+    fn output_sample_rate(&self) -> u32 {
+        self.inner.output_sample_rate()
+    }
+
     fn streams_at(&self, request: crate::engine::RequestShape<'_>) -> bool {
         self.inner.streams_at(request)
     }
@@ -321,6 +326,9 @@ mod tests {
         }
         fn engine_id(&self) -> &'static str {
             "mock"
+        }
+        fn output_sample_rate(&self) -> u32 {
+            22_050
         }
     }
 
@@ -403,6 +411,8 @@ mod tests {
             received: std::sync::Mutex::new(Vec::new()),
         });
         let mw = PhonemeTransformEngine::new(engine.clone(), p2g, "eng-US");
+        // #244: the middleware forwards the wrapped engine's rate
+        assert_eq!(mw.output_sample_rate(), 22_050);
 
         // The model card's own example: <eng-UK>: h a ɪ ə d → hired
         // (using eng-US here — the factory resolves the language tag)

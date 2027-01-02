@@ -307,6 +307,28 @@ void tts_set_rate(struct tts_ctx *ctx, float rate);
 int32_t tts_engine_streams(struct tts_ctx *ctx, float rate, float pitch);
 
 /**
+ * Sample rate in Hz of the PCM16 mono audio this client's engine
+ * delivers through `on_audio` and `tts_synth_to_bytes` — for a local
+ * model, the model's own rate, so a host can size its output converter
+ * or its audio unit's input bus before the first request (#244: hosts
+ * that sized theirs from a catalogue value played 22.05 kHz voices as
+ * 16 kHz). For sherpa-onnx it is the loaded model's rate once the model
+ * is loaded and its registry value before that.
+ *
+ * Returns 0 when the engine cannot say in advance — cloud engines
+ * deliver whatever the provider returns — or when no model is selected
+ * (or a model given by path is not in the registry and not yet loaded);
+ * the WAV from `tts_synth_to_wav` then carries the authoritative rate
+ * in its header. A null `ctx` returns 0 and sets the global error
+ * message.
+ *
+ * # Safety
+ *
+ * `ctx` must be valid.
+ */
+int32_t tts_get_sample_rate(struct tts_ctx *ctx);
+
+/**
  * Set the speech pitch (1.0 = normal).
  *
  * # Safety

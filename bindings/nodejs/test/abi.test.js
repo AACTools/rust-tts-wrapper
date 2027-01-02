@@ -326,3 +326,10 @@ test("poll without a job id and clone without a recording throw", () => {
     TtsError,
   );
 });
+
+test("sampleRate: a cloud engine cannot say in advance (#244)", () => {
+  const c = makeClient();
+  assert.equal(c.sampleRate, 0);
+  c.close();
+  assert.throws(() => c.sampleRate, /closed/);
+});

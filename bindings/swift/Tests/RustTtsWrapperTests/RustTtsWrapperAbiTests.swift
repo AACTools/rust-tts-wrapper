@@ -33,6 +33,16 @@ final class RustTtsWrapperAbiTests: XCTestCase {
         XCTAssertThrowsError(try c.speak("x"))
     }
 
+    func testSampleRateIsZeroForACloudEngine() throws {
+        // #244: the rate to size an output from — 0 when the engine
+        // cannot say in advance (cloud engines deliver whatever the
+        // provider returns); a closed client knows nothing either.
+        let c = try makeClient()
+        XCTAssertEqual(c.sampleRate, 0)
+        c.close()
+        XCTAssertEqual(c.sampleRate, 0)
+    }
+
     func testCreateFailureSurfacesGlobalError() {
         XCTAssertThrowsError(try TtsClient(engineId: "no-such-engine")) { error in
             XCTAssertTrue("\(error)".contains("no-such-engine"))

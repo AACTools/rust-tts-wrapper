@@ -751,6 +751,25 @@ pub trait TtsEngine: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Sample rate in Hz of the PCM16 mono audio this engine delivers —
+    /// what `on_audio` receives and `synth_to_bytes` returns — so a host
+    /// can size its output (an audio unit's input bus, a converter)
+    /// before the first request (#244: a host that sized its converter
+    /// from a catalogue value played 22.05 kHz voices as 16 kHz).
+    ///
+    /// A local-model engine answers with the model's own rate: sherpa-onnx
+    /// reports the loaded model's rate once it is loaded and its registry
+    /// value before that; phonon, pocket, omnivoice-local, qwen3-local and
+    /// espeak-ng are fixed-rate engines (24 000, except espeak-ng at
+    /// 22 050). `0` means the engine cannot say in advance — the default,
+    /// what cloud engines answer (they deliver whatever the provider
+    /// returns) and what floravox answers (its rate is a property of the
+    /// voice picked per request). `synth_to_wav` writes the same rate into
+    /// its header, which is authoritative either way.
+    fn output_sample_rate(&self) -> u32 {
+        0
+    }
+
     /// Check whether the configured credentials are valid.
     /// Default: attempt to fetch voices as a validation.
     fn check_credentials(&self) -> TtsResult<bool> {

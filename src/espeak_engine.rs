@@ -354,6 +354,12 @@ impl TtsEngine for EspeakEngine {
         "espeak-ng"
     }
 
+    /// espeak-ng synthesizes at a fixed 22 050 Hz (the port documents
+    /// the rate as always 22 050).
+    fn output_sample_rate(&self) -> u32 {
+        22_050
+    }
+
     /// #237: without a boundary callback eSpeak streams chunks as it
     /// synthesises; with one the utterance is buffered so events can
     /// precede their PCM (upstream only attaches them to the final

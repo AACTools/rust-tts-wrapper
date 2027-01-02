@@ -50,6 +50,15 @@ client.SpeakSync("Hello world");
 client.SpeakSsml("<speak version=\"1.0\" xml:lang=\"en-US\">…</speak>");
 ```
 
+The rate of the PCM `SynthToBytes` returns — what to size an output
+converter from (GH #244) — is `client.SampleRate`: a local model's own rate
+(sherpa-onnx: the loaded model's once loaded, its registry value before
+that), `0` when the engine cannot say in advance (cloud engines):
+
+```csharp
+int hz = client.SampleRate; // e.g. 22050 for Matcha `icefall-en-ljspeech`
+```
+
 ## Drop-in AbstractTtsClient replacement
 
 ```csharp
@@ -59,6 +68,12 @@ AbstractTtsClient client = new SherpaOnnxTtsClient(credentials);
 // After — same surface, Rust backend underneath
 AbstractTtsClient client = new RustTtsClient("sherpaonnx", credentials);
 ```
+
+`RustTtsClient` adopts the engine's rate whenever it can say (GH #244): the
+`SampleRate` on every `TtsSynthesisResult` / `StreamingTtsResult` it returns
+is the model's own rate — 22 050 for Matcha `icefall-en-ljspeech` — rather
+than the base class's 24 000 default, which stays only for engines that
+cannot say in advance (cloud).
 
 Credential keys map to the Rust factory's canonical names:
 
