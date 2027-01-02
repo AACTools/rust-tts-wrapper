@@ -37,7 +37,7 @@ FAMILY_PROFILE = {
                "bundled lexicon required"),
     "matcha": ("acoustic-model.onnx + vocoder.onnx + tokens.txt + lexicon.txt",
                "bundled lexicon required"),
-    "zipvoice": ("encoder/decoder .onnx + tokens.txt + lexicon.txt + vocos vocoder",
+    "zipvoice": ("encoder/decoder .onnx + tokens.txt + lexicon.txt + vocos vocoder (extra_files)",
                  "bundled lexicon; zero-shot cloning"),
     "pocket": ("lm_flow/lm_main/encoder/decoder/text_conditioner .onnx + vocab.json",
                "own tokenizer; zero-shot cloning"),

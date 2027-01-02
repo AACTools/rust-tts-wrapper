@@ -20,6 +20,7 @@ or introduced) or a release flips values wholesale (wave releases do).
 | 2 | 1.14.0 | wave-3 locale flips: 78 models across 11 locales moved `blocked:bundle-not-validated` → `needs_bundle` |
 | 3 | 1.21.9 | registry-audit batch: ku/bg/tn published bundles recognized — their models moved `blocked:no-bundle` → `blocked:bundle-not-validated` |
 | 4 | 1.21.9 | grapheme-ready carve-out (#209): five probe-confirmed coqui grapheme voices report `ready`; vi joins the published set (phoneme-class on re-probe) |
+| 5 | (unreleased) | registry 1.5.9: zipvoice's `vocos_24khz.onnx` ships as an `extra_files` companion, so the four zipvoice rows move `needs_assets:vocoder-reference` → `ready` |
 
 Consumers should treat an unknown `catalogVersion` as "re-audit your
 readiness switch"; values below document every state exhaustively.
@@ -34,7 +35,12 @@ readiness switch"; values below document every state exhaustively.
 | `needs_bundle` | checksummed archive; the installer provisions a VoiceGarden G2P bundle after download (English-orphaned families and validated non-English vits locales) | download → provision → speak |
 | `unverified` | works, but the registry row carries no sha256 (all MMS) | download at your own pinning; Dasher installs MMS via its own pinned path |
 | `needs_assets:vocoder` | matcha family: a shared vocoder is fetched alongside the archive | download → fetch assets → speak |
-| `needs_assets:vocoder-reference` | zipvoice family: cloning reference audio | download → resolve reference → speak |
+
+`needs_assets:vocoder-reference` was emitted for zipvoice before
+`catalogVersion` 5. It is retired: the registry now supplies
+`vocos_24khz.onnx` as an `extra_files` companion (the installer
+fetches it alongside the archive) and zipvoice reads `ready`. The
+unified catalogue shim still parses the old string for compatibility.
 
 ### Not installable (the `blocked:` prefix)
 

@@ -91,8 +91,10 @@ pub(crate) fn is_grapheme_ready_model(model_id: &str) -> bool {
 /// bundles join the set (their voices report
 /// `blocked:bundle-not-validated` instead of `blocked:no-bundle`);
 /// 4 = grapheme-ready carve-out (#209: five coqui grapheme voices
-/// report `ready`; vi joins the published set).
-pub const CATALOG_VERSION: u32 = 4;
+/// report `ready`; vi joins the published set); 5 = zipvoice reads
+/// `ready` (registry 1.5.9 ships `vocos_24khz.onnx` as `extra_files`,
+/// so `needs_assets:vocoder-reference` is retired).
+pub const CATALOG_VERSION: u32 = 5;
 
 /// Compute the readiness value for one registry model.
 ///
@@ -142,12 +144,16 @@ pub fn readiness_for(model: &SherpaModelInfo, has_sha256: bool, deprecated: bool
         {
             "needs_bundle".to_string()
         }
-        // bundled front-ends, complete checksummed archives
-        "kokoro" | "kitten" | "supertonic" | "pocket" | "floravox-student" => "ready".to_string(),
+        // bundled front-ends, complete checksummed archives.
+        // zipvoice's shared `vocos_24khz.onnx` is a registry
+        // extra_files companion (1.5.9+), fetched by the installer;
+        // the cloning reference defaults to the archive's clip.
+        "kokoro" | "kitten" | "supertonic" | "pocket" | "floravox-student" | "zipvoice" => {
+            "ready".to_string()
+        }
         // shared vocoder downloads the wrapper resolves at engine
         // level; an installer fetches them alongside the archive
         "matcha" => "needs_assets:vocoder".to_string(),
-        "zipvoice" => "needs_assets:vocoder-reference".to_string(),
         // vits family (incl. piper; unknown types ride the vits path)
         _ => vits_readiness(model),
     }
@@ -262,9 +268,10 @@ mod tests {
             "blocked:deprecated"
         );
 
+        // registry 1.5.9 ships zipvoice's vocos vocoder as extra_files
         assert_eq!(
             readiness_for(&model("zipvoice-x", "zipvoice", "zh"), true, false),
-            "needs_assets:vocoder-reference"
+            "ready"
         );
 
         // vits: validated bundle locale. With the feature compiled in
@@ -509,7 +516,6 @@ mod tests {
             "ready",
             "needs_bundle",
             "needs_assets:vocoder",
-            "needs_assets:vocoder-reference",
             "unverified",
             "blocked:no-url",
             "blocked:no-sha256",
@@ -531,7 +537,6 @@ mod tests {
             ),
             (model("piper-de_DE-t", "vits", "de"), true, false),
             (model("matcha-en-x", "matcha", "en"), true, false),
-            (model("zipvoice-x", "zipvoice", "zh"), true, false),
             (model("mms_abp", "mms", "abp"), false, false),
             (model("supertonic-3", "supertonic", "en"), true, true),
             (model("piper-pl_PL-g", "vits", "pl"), true, false),

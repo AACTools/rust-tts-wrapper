@@ -17,7 +17,7 @@ Each model gets a readiness value, surfaced through
 |---|---|---|
 | `ready` | install + first use works offline with the listed assets | non-English sherpa after bundle provision; English orphaned families (kitten/kokoro/matcha-en) read `needs_bundle` with the G2P front-end compiled in — their archives ship NO lexicon (espeak-orphaned in sherpa-onnx 2.x), so installs must provision the eng-US bundle |
 | `needs_bundle` | wrapper G2P applies once a VoiceGarden bundle is provisioned (`tts_provision_sherpa_g2p_bundle`) | `piper-fr_FR-*` once fr is validated |
-| `needs_assets` | family-specific assets beyond the archive are required (vocoder, voices.bin, reference audio) — the installer must fetch them | matcha (vocoder), zipvoice (vocos) |
+| `needs_assets` | family-specific assets beyond the archive are required (a shared vocoder) — the installer fetches registry `extra_files` alongside the archive | matcha (vocoder) |
 | `unverified` | downloads exist but no offline-synthesis validation has been recorded for this family/locale yet | most MMS locales |
 | `blocked:<reason>` | something is broken or missing upstream: url missing/dead, no checksum, licensing unclear, no front-end | `floravox-student` (no sha256s — catalog repo issue) |
 
@@ -77,10 +77,10 @@ is the *installer* question and subsumes it.
 
 ### zipvoice — 4 models
 
-- assets: encoder/decoder .onnx + tokens.txt + lexicon.txt + vocos vocoder
+- assets: encoder/decoder .onnx + tokens.txt + lexicon.txt + vocos vocoder (extra_files)
 - text front-end: bundled lexicon; zero-shot cloning
 - download url: 4/4 · sha256: 4/4 · deprecated: 0
-- languages: zh_en×4
+- languages: zh×4, en×4
 
 ### pocket — 3 models
 
@@ -138,10 +138,11 @@ before any bundle exists. Not wrapper work until bundles publish.
 
 **E. Non-Piper families:** kokoro/kitten/matcha/zipvoice/pocket/
 supertonic ship their own front-ends — readiness is `ready` where the
-archive is complete and checksummed (kokoro, kitten, zipvoice mostly
-are), `needs_assets` where a vocoder/reference is separate (matcha's
-vocoder, zipvoice's shared vocos — the wrapper already resolves
-both), `blocked:no-sha` where checksums are missing.
+archive is complete and checksummed (kokoro, kitten and, since
+registry 1.5.9, zipvoice whose shared vocos ships as `extra_files`
+are), `needs_assets` where a vocoder is separate (matcha's vocoder —
+the wrapper already resolves it), `blocked:no-sha` where checksums are
+missing.
 
 **F. English piper (143 voices):** currently the #66/#67 lexicon path
 (auto-generated from the eng-US bundle). #82's follow-up to migrate
